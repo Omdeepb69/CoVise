@@ -17,7 +17,7 @@ interface InfraReceiver {
   config: Record<string, unknown>;
 }
 
-function infraReceiver(node: NormalizedNode): InfraReceiver | undefined {
+function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraReceiver | undefined {
   switch (node.type) {
     case "rabbitmq":
       // The Prometheus plugin ships enabled in the official image, with or without the management UI.
@@ -55,6 +55,24 @@ function infraReceiver(node: NormalizedNode): InfraReceiver | undefined {
           tls: { insecure: true },
         },
       };
+    case "postgres-replica": {
+      // Read with its primary's credentials (a replica is a copy, users included).
+      const source = system.edges.find((e) => e.from === node.id && e.protocol === "sql");
+      const primary = source ? system.nodes.find((n) => n.id === source.to) : undefined;
+      if (primary?.type !== "postgres") return undefined;
+      return {
+        name: `postgresql/${node.id}`,
+        config: {
+          endpoint: `${node.id}:5432`,
+          username: c<string>(primary, "user"),
+          password: c<string>(primary, "password"),
+          databases: [c<string>(primary, "database")],
+          collection_interval: "5s",
+          initial_delay: "5s",
+          tls: { insecure: true },
+        },
+      };
+    }
     case "redis":
       return { name: `redis/${node.id}`, config: { endpoint: `${node.id}:6379`, collection_interval: "2s" } };
     default:
@@ -70,7 +88,7 @@ function infraReceiver(node: NormalizedNode): InfraReceiver | undefined {
  */
 export function collectorBlock(system: NormalizedSystem): BlockOutput {
   const infra = system.nodes.flatMap((n) => {
-    const r = infraReceiver(n);
+    const r = infraReceiver(n, system);
     return r ? [{ node: n, receiver: r }] : [];
   });
 

@@ -129,6 +129,41 @@ edges:
     expect(d?.message).toContain("400 connections");
   });
 
+  it("checks read replicas: one primary, a writable database beside them, and replication not counted as clients", () => {
+    const lintOf = (yaml: string) => {
+      const m = parseSystem(yaml);
+      if (!m.ok) throw new Error(m.error);
+      return lint(normalize(m.model, registry));
+    };
+    const ok = lintOf(`version: 1
+name: r
+nodes:
+  api: { type: fastapi-service }
+  db: { type: postgres, config: { maxConnections: 30 } }
+  replica: { type: postgres-replica }
+edges:
+  - { from: api, to: db }
+  - { from: api, to: replica }
+  - { from: replica, to: db }
+layout: {}
+`);
+    expect(ok.filter((d) => d.code.startsWith("replica"))).toEqual([]);
+    // api: 2 replicas × (5 + 5) = 20 to each, under 80% of 30. The replica's stream is not a client
+    // connection (it would make 30 at db), and the replica runs with db's max_connections.
+    expect(ok.some((d) => d.code === "connection-budget")).toBe(false);
+    const bad = lintOf(`version: 1
+name: r
+nodes:
+  api: { type: fastapi-service }
+  replica: { type: postgres-replica }
+edges:
+  - { from: api, to: replica }
+layout: {}
+`);
+    expect(bad.find((d) => d.code === "replica-without-primary")?.severity).toBe("error");
+    expect(bad.find((d) => d.code === "replica-only")?.message).toBe("api reads from replica but has no connection to a writable database.");
+  });
+
   it("counts PgBouncer's pool, not its clients, against the database, and reports a pooler without a database", () => {
     const yaml = (extra: string) => `version: 1
 name: pooled

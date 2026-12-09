@@ -8,12 +8,35 @@ const labels = (node: NormalizedNode) => ({ "dev.covise.node": node.id, "dev.cov
 const limit = (node: NormalizedNode) => ({ resources: { limits: { memory: `${Number(node.config.memoryMb)}m` } } });
 const c = <T>(node: NormalizedNode, key: string) => node.config[key] as T;
 
-export function postgresBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+/** Replicas that stream from this primary. */
+const replicasOf = (system: NormalizedSystem, id: string) =>
+  system.nodes.filter((n) => n.type === "postgres-replica" && system.edges.some((e) => e.from === n.id && e.to === id && e.protocol === "sql"));
+
+/** Who may connect: everyone with the password, and replicas may stream the write-ahead log. */
+const PG_HBA = `# ${GENERATED_HEADER}
+local   all          all                 trust
+host    all          all   127.0.0.1/32  trust
+host    all          all   ::1/128       trust
+host    all          all   all           scram-sha-256
+host    replication  all   all           scram-sha-256
+`;
+
+export function postgresBlock(system: NormalizedSystem, node: NormalizedNode): BlockOutput {
   const user = c<string>(node, "user");
   const db = c<string>(node, "database");
+  const replicated = replicasOf(system, node.id).length > 0;
+  const replication = replicated
+    ? [
+        "-c",
+        "hba_file=/etc/postgresql/pg_hba.conf",
+        // Keep enough write-ahead log for a replica that falls behind for a while to catch up.
+        "-c",
+        "wal_keep_size=512MB",
+      ]
+    : [];
   return {
     volumes: [`${node.id}-data`],
-    files: [],
+    files: replicated ? [{ path: `infra/${node.id}/pg_hba.conf`, content: PG_HBA, owner: "generated" }] : [],
     services: {
       [node.id]: {
         image: `postgres:${c<string>(node, "version")}-alpine`,
@@ -26,8 +49,9 @@ export function postgresBlock(_: NormalizedSystem, node: NormalizedNode): BlockO
           `shared_buffers=${c<number>(node, "sharedBuffersMb")}MB`,
           "-c",
           "log_min_duration_statement=250",
+          ...replication,
         ],
-        volumes: [`${node.id}-data:/var/lib/postgresql/data`],
+        volumes: [`${node.id}-data:/var/lib/postgresql/data`, ...(replicated ? [`./infra/${node.id}/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro`] : [])],
         healthcheck: { test: ["CMD-SHELL", `pg_isready -U ${user} -d ${db}`], interval: "5s", timeout: "5s", retries: 20, start_period: "10s" },
         restart: "unless-stopped",
         labels: labels(node),
@@ -416,6 +440,47 @@ log_disconnections = 0
         volumes: [`./infra/${node.id}/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro`, `./infra/${node.id}/userlist.txt:/etc/pgbouncer/userlist.txt:ro`],
         depends_on: { [upstream.id]: { condition: "service_healthy" } },
         healthcheck: { test: ["CMD-SHELL", `pg_isready -h 127.0.0.1 -p ${PGBOUNCER_PORT} || exit 1`], interval: "5s", timeout: "3s", retries: 20 },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+/**
+ * A hot standby: on first start it copies the primary (pg_basebackup), then replays the primary's
+ * write-ahead log as it streams in, and answers read-only queries.
+ */
+export function postgresReplicaBlock(system: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const source = system.edges.find((e) => e.from === node.id && e.protocol === "sql");
+  const primary = source ? system.nodes.find((n) => n.id === source.to) : undefined;
+  // Lint reports a replica without a PostgreSQL primary.
+  if (!primary || primary.type !== "postgres") return { services: {}, files: [] };
+  const user = c<string>(primary, "user");
+  const db = c<string>(primary, "database");
+  const delay = c<number>(node, "delaySeconds");
+  // $$ is a literal $ for compose.
+  const script = `set -e
+if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+  until pg_basebackup -h ${primary.id} -U ${user} -D "$$PGDATA" -R -X stream -c fast; do
+    echo "waiting for ${primary.id} to allow a base backup"; rm -rf "$$PGDATA"/*; sleep 2
+  done
+fi
+chmod 700 "$$PGDATA"
+exec postgres -c hot_standby=on -c hot_standby_feedback=on -c max_connections=${c<number>(primary, "maxConnections")} -c shared_buffers=${c<number>(primary, "sharedBuffersMb")}MB -c recovery_min_apply_delay=${delay}s -c log_min_duration_statement=250`;
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: `postgres:${c<string>(primary, "version")}-alpine`,
+        user: "postgres",
+        entrypoint: ["sh", "-c", script],
+        environment: { PGDATA: "/var/lib/postgresql/data", PGPASSWORD: c<string>(primary, "password") },
+        volumes: [`${node.id}-data:/var/lib/postgresql/data`],
+        depends_on: { [primary.id]: { condition: "service_healthy" } },
+        healthcheck: { test: ["CMD-SHELL", `pg_isready -U ${user} -d ${db}`], interval: "5s", timeout: "5s", retries: 30, start_period: "20s" },
         restart: "unless-stopped",
         labels: labels(node),
         deploy: limit(node),

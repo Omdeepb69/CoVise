@@ -283,9 +283,9 @@ const NODE_HIDDEN_FIELDS: Record<string, (config: Record<string, unknown>) => st
   ],
 };
 
-type EdgeSource = "gateway" | "web" | "pooler" | "other";
+type EdgeSource = "gateway" | "web" | "pooler" | "replica" | "other";
 
-const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSource, mode?: string, config?: Record<string, unknown>) => string[]>> = {
+const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSource, mode?: string, config?: Record<string, unknown>, targetType?: string) => string[]>> = {
   http: (source, _, config) =>
     source === "gateway"
       ? ["circuitBreaker", "failureThreshold", "openSeconds"]
@@ -296,8 +296,10 @@ const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSou
   // Delivery is how a publisher sends; prefetch is how a consumer receives.
   amqp: (_, mode) => (mode === "consume" ? ["delivery"] : ["prefetch"]),
   kafka: (_, mode) => (mode === "consume" ? ["delivery"] : []),
-  // PgBouncer's own pool size is a block setting, and it runs no migrations.
-  sql: (source) => (source === "pooler" ? ["poolSize", "migrations"] : []),
+  // PgBouncer's pool size is a block setting, and a replica streams rather than pools; neither
+  // runs migrations, and none run against a read-only replica.
+  sql: (source, _, __, targetType) =>
+    source === "pooler" || source === "replica" ? ["poolSize", "migrations"] : targetType === "postgres-replica" ? ["migrations"] : [],
 };
 
 function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
@@ -306,8 +308,9 @@ function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
   const raw = useStore((s) => s.model.edges[edge.index]);
   const source = useStore((s): EdgeSource => {
     const type = s.model.nodes[edge.from]?.type;
-    return type === "nginx" ? "gateway" : type === "nextjs" ? "web" : type === "pgbouncer" ? "pooler" : "other";
+    return type === "nginx" ? "gateway" : type === "nextjs" ? "web" : type === "pgbouncer" ? "pooler" : type === "postgres-replica" ? "replica" : "other";
   });
+  const targetType = useStore((s) => s.model.nodes[edge.to]?.type);
   const allDiagnostics = useStore((s) => s.diagnostics);
   const diagnostics: Diagnostic[] = useMemo(() => diagnosticsFor(allDiagnostics, { kind: "edge", index: edge.index }), [allDiagnostics, edge.index]);
   const info = PROTOCOL_INFO[edge.protocol];
@@ -342,7 +345,7 @@ function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
           schema={schema}
           values={edge.config as Record<string, unknown>}
           overrides={raw?.config}
-          hidden={HIDDEN_FIELDS[edge.protocol]?.(source, "mode" in edge.config ? String(edge.config.mode) : undefined, edge.config)}
+          hidden={HIDDEN_FIELDS[edge.protocol]?.(source, "mode" in edge.config ? String(edge.config.mode) : undefined, edge.config, targetType)}
           onChange={(key, value) => dispatch([{ op: "setEdgeConfig", index: edge.index, key, value }], "Configure connection")}
         />
         <div className="inspector-actions">

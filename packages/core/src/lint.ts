@@ -123,13 +123,18 @@ const connectionBudget: Rule = (system) => {
   for (const db of system.nodes.filter((n) => n.manifest.serves.includes("sql"))) {
     // A pooler is limited by the client connections it accepts; a database by max_connections.
     const pooler = db.type === "pgbouncer";
-    const max = pooler ? numeric(db, "maxClientConnections", 1000) : numeric(db, "maxConnections", 100);
+    // A replica runs with its primary's max_connections (a hot standby needs at least as many).
+    const primaryOf = db.type === "postgres-replica" ? system.edges.find((e) => e.from === db.id && e.protocol === "sql") : undefined;
+    const limits = primaryOf ? (system.nodes.find((n) => n.id === primaryOf.to) ?? db) : db;
+    const max = pooler ? numeric(db, "maxClientConnections", 1000) : numeric(limits, "maxConnections", 100);
     const parts: string[] = [];
     let total = 0;
     for (const edge of system.edges) {
       if (edge.to !== db.id || edge.protocol !== "sql") continue;
       const client = system.nodes.find((n) => n.id === edge.from);
       if (!client) continue;
+      // Replication uses a WAL sender, not one of the client connections.
+      if (client.type === "postgres-replica") continue;
       if (client.type === "pgbouncer") {
         // PgBouncer opens only its own pool to the database, however many clients it has.
         const pooled = numeric(client, "poolSize", 20);
@@ -158,19 +163,22 @@ const connectionBudget: Rule = (system) => {
   return out;
 };
 
-/** The blocks that use a database, through any PgBouncer in front of it. */
+/** The blocks that use a database, through any PgBouncer in front of it or replica of it. */
 function sqlClients(system: NormalizedSystem, id: string, seen = new Set<string>()): string[] {
   if (seen.has(id)) return [];
   seen.add(id);
   return system.edges
     .filter((e) => e.to === id && e.protocol === "sql")
-    .flatMap((e) => (system.nodes.find((n) => n.id === e.from)?.type === "pgbouncer" ? sqlClients(system, e.from, seen) : [e.from]));
+    .flatMap((e) => {
+      const type = system.nodes.find((n) => n.id === e.from)?.type;
+      return type === "pgbouncer" || type === "postgres-replica" ? sqlClients(system, e.from, seen) : [e.from];
+    });
 }
 
 const sharedDatabase: Rule = (system) => {
   const out: Diagnostic[] = [];
   // Judged at the database: a pooler in front of it is not a separate database.
-  for (const db of system.nodes.filter((n) => n.manifest.serves.includes("sql") && n.type !== "pgbouncer")) {
+  for (const db of system.nodes.filter((n) => n.type === "postgres")) {
     const clients = [...new Set(sqlClients(system, db.id))];
     if (clients.length > 1) {
       out.push({
@@ -284,8 +292,10 @@ const externalApis: Rule = (system) => {
   return out;
 };
 
+const isReplica = (system: NormalizedSystem, id: string) => system.nodes.find((n) => n.id === id)?.type === "postgres-replica";
+
 const hasMigratedDatabase = (system: NormalizedSystem, nodeId: string) =>
-  system.edges.some((s) => s.from === nodeId && s.protocol === "sql" && s.config.migrations);
+  system.edges.some((s) => s.from === nodeId && s.protocol === "sql" && s.config.migrations && !isReplica(system, s.to));
 
 const idempotencyNeedsDatabase: Rule = (system) =>
   system.nodes
@@ -476,8 +486,49 @@ const poolers: Rule = (system) => {
   return out;
 };
 
+const replicas: Rule = (system) => {
+  const out: Diagnostic[] = [];
+  for (const r of system.nodes.filter((n) => n.type === "postgres-replica")) {
+    const sources = system.edges.filter((e) => e.from === r.id && e.protocol === "sql");
+    const primary = sources[0] ? system.nodes.find((n) => n.id === sources[0]!.to) : undefined;
+    if (sources.length !== 1 || primary?.type !== "postgres") {
+      out.push({
+        code: "replica-without-primary",
+        severity: "error",
+        message: sources.length > 1 ? `${r.id} copies ${sources.length} databases; a replica copies one.` : `${r.id} has no PostgreSQL primary to copy.`,
+        target: { kind: "node", id: r.id },
+        explain: "Connect the replica to the PostgreSQL block it copies (replica → primary). It streams every change from there.",
+      });
+    }
+    for (const e of system.edges.filter((x) => x.to === r.id && x.protocol === "sql")) {
+      const client = system.nodes.find((n) => n.id === e.from);
+      if (client?.type === "pgbouncer") continue;
+      if (!system.edges.some((x) => x.from === e.from && x.protocol === "sql" && !isReplica(system, x.to))) {
+        out.push({
+          code: "replica-only",
+          severity: "warning",
+          message: `${e.from} reads from ${r.id} but has no connection to a writable database.`,
+          target: { kind: "edge", index: e.index },
+          explain: `A replica is read-only: writes and migrations fail there. Connect ${e.from} to ${primary?.id ?? "the primary"} too, for writes and for reads that must see them.`,
+        });
+      }
+    }
+    if (!system.edges.some((e) => e.to === r.id && e.protocol === "sql")) {
+      out.push({
+        code: "replica-unused",
+        severity: "warning",
+        message: `Nothing reads from ${r.id}.`,
+        target: { kind: "node", id: r.id },
+        explain: `Connect the services that should read from it. In their code, use its session for reads that may be a moment stale; keep reads that must see a write just made on ${primary?.id ?? "the primary"}.`,
+      });
+    }
+  }
+  return out;
+};
+
 export const RULES: Rule[] = [
   poolers,
+  replicas,
   readModelRules,
   sagaRules,
   webApps,

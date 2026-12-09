@@ -33,7 +33,8 @@ import { OTEL_COLLECTOR, OTLP_HTTP_PORT } from "../telemetry.js";
 
 export function pythonContext(system: NormalizedSystem, node: NormalizedNode, kind: PythonKind): PythonContext {
   const deps = dependencies(system, node);
-  const sql = deps.find((d) => d.protocol === "sql" && d.edges.some((e) => e.protocol === "sql" && e.config.migrations));
+  // Migrations run against a writable database: never a read replica.
+  const sql = deps.find((d) => d.protocol === "sql" && d.target.type !== "postgres-replica" && d.edges.some((e) => e.protocol === "sql" && e.config.migrations));
   return {
     system,
     node,

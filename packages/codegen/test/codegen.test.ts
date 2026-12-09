@@ -316,6 +316,45 @@ layout: {}
     expect(out.files.find((f) => f.path === "infra/db/userlist.txt")!.content).toBe('"shop" "s3cret-pass"\n');
   });
 
+  it("streams a read replica from its primary, and never migrates it", () => {
+    const m = parseSystem(`version: 1
+name: replicated
+nodes:
+  api: { type: fastapi-service }
+  db: { type: postgres, config: { user: shop, password: "s3cret-pass", database: orders, maxConnections: 150 } }
+  replica: { type: postgres-replica, config: { delaySeconds: 3 } }
+edges:
+  - { from: api, to: db }
+  - { from: api, to: replica }
+  - { from: replica, to: db }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
+    expect(compose.services.api.environment.REPLICA_URL).toBe("postgresql+asyncpg://shop:s3cret-pass@replica:5432/orders");
+    // Migrations run against the primary only.
+    expect(compose.services["api-migrate"].environment.DB_URL).toContain("@db:5432/");
+    expect(compose.services.api.depends_on["api-migrate"]).toBeDefined();
+    // The primary lets replicas stream, through a mounted pg_hba.conf.
+    expect(compose.services.db.command).toEqual(expect.arrayContaining(["hba_file=/etc/postgresql/pg_hba.conf"]));
+    expect(out.files.find((f) => f.path === "infra/db/pg_hba.conf")!.content).toMatch(/host\s+replication\s+all\s+all\s+scram-sha-256/);
+    const replica = compose.services.replica;
+    expect(replica.user).toBe("postgres");
+    expect(replica.depends_on).toEqual({ db: { condition: "service_healthy" } });
+    const script = replica.entrypoint[2] as string;
+    expect(script).toContain("pg_basebackup -h db -U shop");
+    expect(script).toContain("max_connections=150");
+    expect(script).toContain("recovery_min_apply_delay=3s");
+    // $$ survives as a literal $ in compose.
+    expect(script).toContain('"$$PGDATA/PG_VERSION"');
+    // Without a replica, the primary is unchanged.
+    const plain = parseSystem(`version: 1\nname: p\nnodes:\n  api: { type: fastapi-service }\n  db: { type: postgres }\nedges:\n  - { from: api, to: db }\nlayout: {}\n`);
+    if (!plain.ok) throw new Error(plain.error);
+    expect(generate(plain.model, registry).files.some((f) => f.path.endsWith("pg_hba.conf"))).toBe(false);
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

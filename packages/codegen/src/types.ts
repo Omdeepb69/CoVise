@@ -23,6 +23,7 @@ export interface ComposeHealthcheck {
 export interface ComposeService {
   image?: string;
   hostname?: string;
+  user?: string;
   build?: { context: string };
   command?: string[] | string;
   entrypoint?: string[];

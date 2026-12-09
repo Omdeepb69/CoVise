@@ -18,16 +18,22 @@ export interface Dependency {
 /** PgBouncer listens here; Postgres on 5432. */
 export const PGBOUNCER_PORT = 6432;
 
-/** The database a SQL connection reaches, through any poolers in front of it. */
+/** Blocks that pass SQL on to another: a pooler, or a replica (a copy of its primary). */
+const SQL_RELAYS = new Set(["pgbouncer", "postgres-replica"]);
+
+/**
+ * The PostgreSQL primary a SQL connection ends at, through any poolers and replicas: its
+ * database name and credentials are the ones every client uses.
+ */
 export function sqlBackend(system: NormalizedSystem, node: NormalizedNode): NormalizedNode | undefined {
   const seen = new Set<string>();
   let current: NormalizedNode | undefined = node;
-  while (current?.type === "pgbouncer" && !seen.has(current.id)) {
+  while (current && SQL_RELAYS.has(current.type) && !seen.has(current.id)) {
     seen.add(current.id);
     const next = system.edges.find((e) => e.from === current!.id && e.protocol === "sql");
     current = next ? system.nodes.find((n) => n.id === next.to) : undefined;
   }
-  return current?.type === "pgbouncer" ? undefined : current;
+  return current?.type === "postgres" ? current : undefined;
 }
 
 export function dependencies(system: NormalizedSystem, node: NormalizedNode): Dependency[] {
@@ -49,7 +55,7 @@ export function dependencies(system: NormalizedSystem, node: NormalizedNode): De
       ident: pyIdent(target.id),
       pascal: pascal(target.id),
       env: envPrefix(target.id),
-      ...(edge.protocol === "sql" && target.type === "pgbouncer" ? { backend: sqlBackend(system, target) } : {}),
+      ...(edge.protocol === "sql" && SQL_RELAYS.has(target.type) ? { backend: sqlBackend(system, target) } : {}),
     });
   }
   return [...deps.values()].sort((a, b) => a.target.id.localeCompare(b.target.id));
@@ -67,7 +73,7 @@ export function clientEnv(dep: Dependency): Record<string, string> {
     case "sql": {
       // Through PgBouncer: its address, and the database's name and credentials (it passes them on).
       const db = dep.backend ?? target;
-      if (target.type === "pgbouncer" && !dep.backend) throw new Error(`${target.id} has no database behind it: connect it to a PostgreSQL block`);
+      if (SQL_RELAYS.has(target.type) && !dep.backend) throw new Error(`${target.id} has no PostgreSQL primary behind it: connect it to a PostgreSQL block`);
       const port = target.type === "pgbouncer" ? PGBOUNCER_PORT : 5432;
       return {
         [`${env}_URL`]: `postgresql+asyncpg://${str(db, "user")}:${str(db, "password")}@${target.id}:${port}/${str(db, "database")}`,

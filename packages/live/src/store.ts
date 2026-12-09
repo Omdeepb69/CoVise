@@ -91,6 +91,8 @@ const KEPT_METRICS = new Set([
   "kafka.partition.oldest_offset",
   "postgresql.backends",
   "postgresql.connection.max",
+  "postgresql.wal.lag",
+  "postgresql.replication.data_delay",
   "redis.memory.used",
   "redis.clients.connected",
   "redis.keyspace.hits",
@@ -444,9 +446,37 @@ export class LiveStore {
   private gaugesAt(node: string, at: number): Gauge[] | undefined {
     const n = this.system?.nodes.find((x) => x.id === node);
     const gauges: Gauge[] = [];
-    if (n?.type === "postgres") {
+    if (n?.type === "postgres-replica") {
+      // The primary reports how far each replica's replay is behind (pg_stat_replication).
+      const source = this.system?.edges.find((e) => e.from === node && e.protocol === "sql");
+      const lags = source ? this.valuesAt(source.to, "postgresql.wal.lag", at).filter((v) => (v.attributes.operation ?? "replay") === "replay") : [];
+      // Bytes of write-ahead log not yet replayed: reported even when Postgres has no time lag to give
+      // (replay_lag is empty once a replica has caught up and nothing is being written).
+      const behind = source ? this.valuesAt(source.to, "postgresql.replication.data_delay", at) : [];
+      const delay = Number(n.config.delaySeconds ?? 0);
+      const hint = "How far behind the primary this replica's data is: a read here can miss writes made in that time.";
+      if (lags.length) {
+        const lag = Math.max(...lags.map((v) => v.value));
+        gauges.push({
+          label: "Replication lag",
+          value: lag < 1 ? `${Math.round(lag * 1000)} ms` : `${lag.toFixed(1)} s`,
+          level: lag > delay + 5 ? "error" : lag > delay + 1 ? "warn" : "ok",
+          hint,
+        });
+      } else if (behind.length) {
+        const bytes = Math.max(...behind.map((v) => v.value));
+        gauges.push({
+          label: "Replication lag",
+          value: bytes === 0 ? "caught up" : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB behind` : `${(bytes / 1024 / 1024).toFixed(1)} MB behind`,
+          level: bytes > 64 * 1024 * 1024 ? "error" : bytes > 8 * 1024 * 1024 ? "warn" : "ok",
+          hint,
+        });
+      }
+    }
+    if (n?.type === "postgres" || n?.type === "postgres-replica") {
       const backends = this.sumAt(node, "postgresql.backends", at);
-      const max = this.sumAt(node, "postgresql.connection.max", at) ?? Number(n.config.maxConnections ?? 100);
+      const primary = n.type === "postgres-replica" ? this.system?.nodes.find((x) => x.id === this.system?.edges.find((e) => e.from === node && e.protocol === "sql")?.to) : n;
+      const max = this.sumAt(node, "postgresql.connection.max", at) ?? Number(primary?.config.maxConnections ?? 100);
       if (backends !== undefined) {
         const used = backends / max;
         gauges.push({

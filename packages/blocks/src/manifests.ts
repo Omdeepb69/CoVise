@@ -225,6 +225,52 @@ export const postgres = {
   },
 } satisfies BlockManifest;
 
+export const postgresReplica = {
+  type: "postgres-replica",
+  label: "PostgreSQL read replica",
+  category: "database",
+  icon: "database",
+  defaultId: "replica",
+  technology: "PostgreSQL streaming replication",
+  description: "A read-only copy of a PostgreSQL database, kept up to date by streaming its changes. Spreads reads; every read may be slightly stale.",
+  serves: ["sql"],
+  calls: ["sql"],
+  config: z.object({
+    delaySeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(3600)
+      .default(0)
+      .meta({
+        title: "Replication delay (s)",
+        description: "recovery_min_apply_delay: apply changes this long after the primary made them. 0 is as fast as possible (usually milliseconds). Raise it to see stale reads happen.",
+      }),
+    memoryMb: memoryMb(512),
+  }),
+  learn: {
+    summary:
+      "The primary streams every change (its write-ahead log) to the replica, which replays it. Reads can go to the replica, so the primary keeps its capacity for writes. Replication is asynchronous: a replica is usually milliseconds behind, and seconds or more under load.",
+    useWhen: [
+      "Reads far outnumber writes and the primary is busy",
+      "Reports, exports and dashboards that should not slow down the application",
+      "Reads that can be a moment out of date: listings, search, statistics",
+    ],
+    avoidWhen: [
+      "Read-your-own-writes: a user who just saved something and reads it back may not see it (read that from the primary)",
+      "The primary is not busy yet: one more database to run and monitor",
+      "Write-heavy load: every write is replayed on every replica, so replicas do not help writes",
+    ],
+    pitfalls: [
+      "Replication lag: a read right after a write may not see it. Route reads that must be fresh to the primary",
+      "Long queries on a replica can be cancelled when replay needs the rows they read (or, with hot_standby_feedback, they bloat the primary)",
+      "A replica is not a backup: a mistaken DELETE replicates in milliseconds",
+    ],
+    scaling:
+      "Add replicas for more read capacity; writes still go to one primary. Each replica replays every write, so its own capacity for reads is what is left after replay.",
+  },
+} satisfies BlockManifest;
+
 export const pgbouncer = {
   type: "pgbouncer",
   label: "PgBouncer",
@@ -658,4 +704,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
