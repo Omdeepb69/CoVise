@@ -29,6 +29,8 @@ export function edgeCaption(edge: NormalizedEdge, fromIsGateway: boolean): { tit
       return { title: "Redis" };
     case "mongo":
       return { title: "MongoDB", detail: `pool ${edge.config.poolSize}` };
+    case "ws":
+      return { title: edge.config.path, detail: "WebSocket" };
   }
 }
 

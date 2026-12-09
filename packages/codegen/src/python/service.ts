@@ -4,6 +4,7 @@ import { bucketAttr, doc, file, type PythonContext } from "./shared.js";
 import type { GeneratedFile } from "../types.js";
 import { pascal, pyIdent } from "../naming.js";
 import { pyImports } from "./imports.js";
+import { isRealtime, realtimePy, realtimeRoutesPy } from "./realtime.js";
 
 export function serviceFiles(ctx: PythonContext): GeneratedFile[] {
   return [
@@ -12,7 +13,8 @@ export function serviceFiles(ctx: PythonContext): GeneratedFile[] {
     file(ctx, "gen/middleware.py", middlewarePy(ctx)),
     file(ctx, "gen/deps.py", depsPy(ctx)),
     file(ctx, "app/__init__.py", "", "scaffold"),
-    file(ctx, "app/routes.py", routesPy(ctx), "scaffold"),
+    ...(isRealtime(ctx) ? [file(ctx, "gen/realtime.py", realtimePy(ctx))] : []),
+    file(ctx, "app/routes.py", isRealtime(ctx) ? realtimeRoutesPy(ctx) : routesPy(ctx), "scaffold"),
     ...(ctx.sql ? [file(ctx, "app/models.py", modelsPy(), "scaffold")] : []),
   ];
 }
@@ -20,6 +22,7 @@ export function serviceFiles(ctx: PythonContext): GeneratedFile[] {
 function mainPy(ctx: PythonContext): string {
   const outbox = ctx.publishes.some((c) => c.outbox);
   const idempotency = usesIdempotency(ctx);
+  const realtime = isRealtime(ctx);
   return `${doc(`Application entrypoint for ${ctx.node.id}.
 
 Startup order: configure logging, connect every dependency (with retries), then
@@ -34,7 +37,7 @@ from app.routes import router as app_router
 from gen.health import router as health_router
 ${idempotency ? "from gen.idempotency import IdempotencyMiddleware, sweeper\n" : ""}from gen.logging import configure_logging, get_logger
 from gen.middleware import RequestContextMiddleware
-${outbox ? "from gen.outbox import relay\n" : ""}from gen.resources import resources
+${outbox ? "from gen.outbox import relay\n" : ""}${realtime ? "from gen.realtime import hub\n" : ""}from gen.resources import resources
 from gen.telemetry import configure_telemetry, instrument_app, shutdown_telemetry
 
 configure_logging()
@@ -44,13 +47,13 @@ log = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    await resources.start()${outbox ? "\n    relay.start()" : ""}${idempotency ? "\n    sweeper.start()" : ""}
+    await resources.start()${realtime ? "\n    await hub.start()" : ""}${outbox ? "\n    relay.start()" : ""}${idempotency ? "\n    sweeper.start()" : ""}
     log.info("service ready")
     try:
         yield
     finally:
         log.info("service stopping")${outbox ? "\n        await relay.stop()" : ""}${idempotency ? "\n        await sweeper.stop()" : ""}
-        await resources.stop()
+${realtime ? "        await hub.stop()\n" : ""}        await resources.stop()
         shutdown_telemetry()
 
 

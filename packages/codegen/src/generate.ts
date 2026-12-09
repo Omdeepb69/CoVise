@@ -43,6 +43,7 @@ export const GENERATORS: Record<string, BlockGenerator> = {
   nginx: nginxBlock,
   nextjs: nextjsBlock,
   "fastapi-service": (s, n) => pythonBlock(s, n, "service"),
+  "websocket-service": (s, n) => pythonBlock(s, n, "service"),
   worker: (s, n) => pythonBlock(s, n, "worker"),
   saga: (s, n) => pythonBlock(s, n, "saga"),
   "read-model": (s, n) => pythonBlock(s, n, "projection"),

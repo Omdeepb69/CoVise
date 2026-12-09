@@ -6,6 +6,7 @@ import { bucketAttr, type PythonKind } from "./shared.js";
 /** Python block types and the kind of code Covise generates for them. */
 export const PYTHON_KINDS: Record<string, PythonKind> = {
   "fastapi-service": "service",
+  "websocket-service": "service",
   worker: "worker",
   saga: "saga",
   "read-model": "projection",
@@ -60,6 +61,10 @@ export function pythonSymbols(system: NormalizedSystem): PyService[] {
           resource(`${dep.ident}_client`);
           break;
         case "redis":
+          // A WebSocket service reaches Redis through hub.publish: pub/sub on this connection.
+          if (node.type === "websocket-service" && dep === ctx.deps.find((d) => d.protocol === "redis")) {
+            add("gen.realtime.hub.publish", { ...base, kind: "resource" });
+          }
           if (deps) add(`gen.deps.${dep.pascal}Redis`, { ...base, kind: "dependency" });
           resource(dep.ident);
           resource(`${dep.ident}_key_prefix`);

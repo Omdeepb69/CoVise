@@ -125,6 +125,10 @@ export function collectorBlock(system: NormalizedSystem): BlockOutput {
   };
   const pipelines: Record<string, unknown> = {
     traces: { receivers: ["otlp"], processors: ["memory_limiter", "batch"], exporters: ["otlphttp/covise"] },
+    // WebSocket services report their open connections as a metric.
+    ...(system.nodes.some((n) => n.type === "websocket-service")
+      ? { "metrics/services": { receivers: ["otlp"], processors: ["memory_limiter", "batch"], exporters: ["otlphttp/covise"] } }
+      : {}),
   };
   for (const { node, receiver } of infra) {
     receivers[receiver.name] = receiver.config;

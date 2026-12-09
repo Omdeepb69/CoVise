@@ -74,6 +74,44 @@ describe("live store", () => {
     expect(snap.nodes.worker!.inbound!.count).toBe(2);
   });
 
+  it("puts WebSocket connects and messages on the gateway's ws connection, and sums open sockets across processes", () => {
+    const chat = parseSystem(`version: 1
+name: chat
+nodes:
+  gateway: { type: nginx }
+  realtime: { type: websocket-service }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: realtime }
+  - { from: realtime, to: cache }
+layout: {}
+`);
+    if (!chat.ok) throw new Error(chat.error);
+    const ws = normalize(chat.model, registry);
+    const now = 1_800_000_000_000;
+    const store = new LiveStore({ windowSec: 600, retentionSec: 900 }, now - 60_000);
+    store.setSystem(ws);
+    store.running = true;
+    const span = (i: number, name: string): Span => ({
+      traceId: i.toString(16).padStart(32, "0"),
+      spanId: i.toString(16).padStart(16, "0"),
+      node: "realtime",
+      name,
+      kind: "server",
+      start: now - 1000 + i,
+      end: now - 999 + i,
+      error: false,
+      attributes: { "covise.caller": "gateway", "covise.route": "/ws/{room}" },
+    });
+    store.ingestSpans([span(1, "WS connect /ws/{room}"), span(2, "WS message /ws/{room}"), span(3, "WS message /ws/{room}")], now);
+    const gauge = (instance: string, value: number) => ({ node: "realtime", name: "covise.websocket.connections", attributes: { instance }, value, at: now - 500 });
+    store.ingestMetrics([gauge("a:1", 3), gauge("b:1", 2)]);
+    const snap = store.snapshot(now);
+    expect(snap.edges[edgeKey(ws.edges.find((e) => e.protocol === "ws")!.index)]!.count).toBe(3);
+    expect(snap.undeclared).toEqual([]);
+    expect(snap.nodes.realtime!.gauges!.find((g) => g.label === "Open sockets")).toMatchObject({ value: "5", hint: "WebSockets held right now, across 2 processes." });
+  });
+
   it("counts the gateway hop even when the parent span arrives after the child", () => {
     const { store, spans, last } = shopStore();
     const gateway = spans.filter((s) => s.node === "gateway");

@@ -86,6 +86,9 @@ export function clientEnv(dep: Dependency): Record<string, string> {
       return { [`${env}_URL`]: `redis://${target.id}:6379/0` };
     case "mongo":
       return { [`${env}_URL`]: `mongodb://${str(target, "user")}:${str(target, "password")}@${target.id}:27017/?authSource=admin` };
+    case "ws":
+      // Only the gateway opens WebSockets to a service: nothing for a Python client to configure.
+      return {};
     case "amqp":
       return { [`${env}_URL`]: `amqp://${str(target, "user")}:${str(target, "password")}@${target.id}:5672/` };
     case "kafka":
@@ -126,5 +129,7 @@ export function settingsFields(dep: Dependency): string[] {
       return [`${p}_endpoint: str`, `${p}_access_key: str`, `${p}_secret_key: str`, `${p}_region: str = "us-east-1"`];
     case "http":
       return isExternal(dep.target) ? [`${p}_base_url: str`, `${p}_api_key: str = ""`] : [`${p}_base_url: str`];
+    case "ws":
+      return [];
   }
 }

@@ -190,6 +190,35 @@ layout: {}
     expect(bad.find((d) => d.code === "replica-only")?.message).toBe("api reads from replica but has no connection to a writable database.");
   });
 
+  it("routes WebSockets from the gateway, and warns about replicas without fan-out or without a route", () => {
+    const yaml = (extra: string) => `version: 1
+name: chat
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service }
+  realtime: { type: websocket-service }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: api }
+${extra}
+layout: {}
+`;
+    const lintOf = (text: string) => {
+      const m = parseSystem(text);
+      if (!m.ok) throw new Error(m.error);
+      return lint(normalize(m.model, registry));
+    };
+    const parsed = parseSystem(yaml("  - { from: gateway, to: realtime }"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    const system = normalize(parsed.model, registry);
+    // The new connection type leaves gateway → service on HTTP.
+    expect(system.edges.map((e) => `${e.from}->${e.to} ${e.protocol}`)).toEqual(["gateway->api http", "gateway->realtime ws"]);
+    expect(lintOf(yaml("  - { from: gateway, to: realtime }")).filter((d) => d.code.startsWith("websocket")).map((d) => d.code)).toEqual(["websocket-no-fanout"]);
+    expect(lintOf(yaml("  - { from: gateway, to: realtime }\n  - { from: realtime, to: cache }")).filter((d) => d.code.startsWith("websocket"))).toEqual([]);
+    expect(lintOf(yaml("  - { from: realtime, to: cache }")).map((d) => d.code)).toContain("websocket-unreachable");
+    expect(lintOf(yaml("  - { from: gateway, to: realtime, config: { path: / } }")).map((d) => d.code)).toContain("duplicate-route");
+  });
+
   it("counts PgBouncer's pool, not its clients, against the database, and reports a pooler without a database", () => {
     const yaml = (extra: string) => `version: 1
 name: pooled

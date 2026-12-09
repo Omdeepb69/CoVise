@@ -98,7 +98,7 @@ const duplicateRoutes: Rule = (system) => {
   const out: Diagnostic[] = [];
   const seen = new Map<string, NormalizedEdge>();
   for (const edge of system.edges) {
-    if (edge.protocol !== "http") continue;
+    if (edge.protocol !== "http" && edge.protocol !== "ws") continue;
     const from = system.nodes.find((n) => n.id === edge.from);
     if (!from?.manifest.entrypoint) continue;
     const key = `${edge.from} ${edge.config.path}`;
@@ -527,6 +527,32 @@ const replicas: Rule = (system) => {
 };
 
 /** Covise features whose generated code relies on PostgreSQL (JSONB, ON CONFLICT, SKIP LOCKED). */
+const websockets: Rule = (system) => {
+  const out: Diagnostic[] = [];
+  for (const node of system.nodes.filter((n) => n.type === "websocket-service")) {
+    if (!system.edges.some((e) => e.to === node.id && e.protocol === "ws")) {
+      out.push({
+        code: "websocket-unreachable",
+        severity: "warning",
+        message: `Nothing routes WebSockets to ${node.id}.`,
+        target: { kind: "node", id: node.id },
+        explain: `Connect the gateway to ${node.id}: the connection's route prefix (/ws by default) is where clients open their sockets.`,
+      });
+    }
+    const replicas = numeric(node, "replicas", 1);
+    if (replicas > 1 && !system.edges.some((e) => e.from === node.id && e.protocol === "redis")) {
+      out.push({
+        code: "websocket-no-fanout",
+        severity: "warning",
+        message: `${node.id} has ${replicas} replicas and no Redis: a message sent on one replica never reaches the sockets on the others.`,
+        target: { kind: "node", id: node.id },
+        explain: `Each socket is held by one replica. Connect ${node.id} to Redis, and hub.publish relays every message through pub/sub to all of them.`,
+      });
+    }
+  }
+  return out;
+};
+
 const postgresOnly: Rule = (system) => {
   const out: Diagnostic[] = [];
   for (const node of system.nodes) {
@@ -567,6 +593,7 @@ const postgresOnly: Rule = (system) => {
 };
 
 export const RULES: Rule[] = [
+  websockets,
   postgresOnly,
   poolers,
   replicas,

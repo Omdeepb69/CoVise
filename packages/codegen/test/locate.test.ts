@@ -93,3 +93,35 @@ describe("firstUse", () => {
     expect(firstUse("x = resources.cache_key_prefix\ny = resources.cache\n", ["resources.cache"])).toBe(1);
   });
 });
+
+describe("locateCode for WebSockets", () => {
+  it("opens the gateway's WebSocket location, and the hub.publish that uses Redis", async () => {
+    const m = parseSystem(`version: 1
+name: chat
+nodes:
+  gateway: { type: nginx }
+  realtime: { type: websocket-service }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: realtime }
+  - { from: realtime, to: cache }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const chat = normalize(m.model, registry);
+    const dir = mkdtempSync(join(tmpdir(), "covise-locate-ws-"));
+    try {
+      await writeFiles(dir, generate(m.model, registry).files);
+      const readIn = (path: string) => (existsSync(join(dir, path)) ? readFileSync(join(dir, path), "utf8") : undefined);
+      const listIn = (path: string) => (existsSync(join(dir, path)) ? readdirSync(join(dir, path)) : []);
+      const line = (from: string, to: string) => {
+        const found = locateCode(chat, { kind: "edge", index: chat.edges.find((e) => e.from === from && e.to === to)!.index }, readIn, listIn)!;
+        return { path: found.path, text: readIn(found.path)!.split("\n")[found.line]!.trim() };
+      };
+      expect(line("gateway", "realtime")).toEqual({ path: "infra/gateway/nginx.conf", text: "location /ws/ {" });
+      expect(line("realtime", "cache")).toEqual({ path: "services/realtime/app/routes.py", text: "await hub.publish(room, {\"room\": room, \"text\": text})" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

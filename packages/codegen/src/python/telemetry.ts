@@ -1,5 +1,6 @@
 import { doc, servesHttp, type PythonContext } from "./shared.js";
 import { pyImports } from "./imports.js";
+import { isRealtime } from "./realtime.js";
 
 /**
  * One matched OpenTelemetry release set. The SDK (1.x) and the instrumentation
@@ -51,6 +52,16 @@ export function telemetryPy(ctx: PythonContext): string {
     imports.push("from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor");
     imports.push("from sqlalchemy.ext.asyncio import AsyncEngine");
   }
+  const realtime = isRealtime(ctx);
+  if (realtime) {
+    imports.push("import socket");
+    imports.push("from collections.abc import Callable, Iterable");
+    imports.push("from opentelemetry import metrics");
+    imports.push("from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter");
+    imports.push("from opentelemetry.metrics import CallbackOptions, Observation");
+    imports.push("from opentelemetry.sdk.metrics import MeterProvider");
+    imports.push("from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader");
+  }
   if (servesHttp(ctx)) {
     imports.push("from fastapi import FastAPI");
     imports.push("from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor");
@@ -94,14 +105,28 @@ async def _tag_peer_async(span: Span, request: Any) -> None:
   }
   if (servesHttp(ctx)) {
     extras.push(`def instrument_app(app: FastAPI) -> None:
-    """Trace every request except health probes, which would otherwise look like real traffic."""
+    """Trace every request except health probes, which would otherwise look like real traffic.${realtime ? "\n\n    WebSockets (ws://) are left to gen.realtime, which traces each connect and message:\n    a span for the whole socket would last minutes.\n    " : ""}"""
     if _provider is not None:
         FastAPIInstrumentor.instrument_app(
             app,
             tracer_provider=_provider,
-            excluded_urls="/healthz,/readyz",
+            excluded_urls="/healthz,/readyz${realtime ? ",^wss?://" : ""}",
             exclude_spans=["receive", "send"],
         )`);
+  }
+  if (realtime) {
+    extras.push(`def observe_connections(count: Callable[[], int]) -> None:
+    """Report this process's open WebSockets every 2s, as covise.websocket.connections."""
+    if _meters is None:
+        return
+    instance = f"{socket.gethostname()}:{os.getpid()}"
+
+    def observe(_: CallbackOptions) -> Iterable[Observation]:
+        yield Observation(count(), {"instance": instance})
+
+    _meters.get_meter("covise").create_observable_gauge(
+        "covise.websocket.connections", callbacks=[observe], unit="{connection}", description="Open WebSockets"
+    )`);
   }
   if (has("sql")) {
     extras.push(`def instrument_engine(engine: AsyncEngine) -> None:
@@ -124,7 +149,7 @@ ${pyImports(imports)}
 
 PEER = "covise.peer"
 _provider: TracerProvider | None = None
-tracer = trace.get_tracer("covise")${has("http") ? '\n_PEERS: list[tuple[str, str, str]] = []' : ""}
+tracer = trace.get_tracer("covise")${realtime ? "\n_meters: MeterProvider | None = None" : ""}${has("http") ? '\n_PEERS: list[tuple[str, str, str]] = []' : ""}
 
 
 def configure_telemetry() -> None:
@@ -137,13 +162,16 @@ def configure_telemetry() -> None:
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(), schedule_delay_millis=500))
     trace.set_tracer_provider(provider)
-    _provider = provider
+    _provider = provider${realtime ? `
+    global _meters
+    _meters = MeterProvider(metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter(), export_interval_millis=2000)])
+    metrics.set_meter_provider(_meters)` : ""}
 ${instrument.join("\n")}${instrument.length ? "\n" : ""}
 
 def shutdown_telemetry() -> None:
     """Flush buffered spans. Call on shutdown so the last requests are not lost."""
     if _provider is not None:
-        _provider.shutdown()
+        _provider.shutdown()${realtime ? "\n    if _meters is not None:\n        _meters.shutdown()" : ""}
 
 
 ${extras.join("\n\n\n")}${extras.length ? "\n\n\n" : ""}@contextmanager

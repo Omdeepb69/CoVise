@@ -11,7 +11,7 @@ export const nginx = {
   technology: "nginx 1.29",
   description: "Reverse proxy and load balancer. The single public entrypoint that routes, limits and caches traffic.",
   serves: [],
-  calls: ["http"],
+  calls: ["http", "ws"],
   entrypoint: true,
   config: z.object({
     hostPort: hostPort(8080, "Public port", "Port on your machine. Open http://localhost:<port> to reach the system."),
@@ -141,6 +141,41 @@ export const fastapiService = {
       "Blocking calls (requests, time.sleep) inside async handlers stall the whole event loop",
     ],
     scaling: "Scale out with replicas. Throughput ≈ replicas × processes × (1 / average request time) for CPU-bound work.",
+  },
+} satisfies BlockManifest;
+
+export const websocketService = {
+  type: "websocket-service",
+  label: "WebSocket service",
+  category: "compute",
+  icon: "service",
+  defaultId: "realtime",
+  technology: "Python · FastAPI · WebSockets",
+  description: "Holds long-lived WebSocket connections and pushes messages to them. With Redis, a message sent on any replica reaches every socket.",
+  serves: ["ws"],
+  calls: ["http", "sql", "redis", "mongo"],
+  config: z.object({
+    replicas: replicas(2),
+    memoryMb: memoryMb(256),
+    logLevel: logLevel(),
+    pythonVersion: pythonVersion(),
+  }),
+  learn: {
+    summary:
+      "A WebSocket stays open, so the server can push to the client the moment something happens: chat, notifications, live dashboards, multiplayer. Each socket lives in one process on one replica, so a message published on replica A must be relayed to the sockets held by replica B: here through Redis pub/sub.",
+    useWhen: ["The server must push updates as they happen", "Many small messages both ways, where a request per message would cost too much"],
+    avoidWhen: [
+      "The client only needs updates every few seconds: polling or Server-Sent Events are simpler",
+      "Request/response work: plain HTTP is easier to cache, retry and load balance",
+    ],
+    pitfalls: [
+      "Broadcasting only to the sockets in this process: users on other replicas never see the message",
+      "No heartbeat: proxies and load balancers close idle connections silently",
+      "Clients must reconnect with backoff: a deploy closes every socket at once, and they all come back together",
+      "Connections are state: a replica that restarts drops all its users, so scale-in and deploys need draining",
+    ],
+    scaling:
+      "Scale out with replicas and a pub/sub backbone (Redis, NATS). Capacity is bounded by open sockets (memory, file descriptors) and by fan-out: one message to a room of N users is N sends.",
   },
 } satisfies BlockManifest;
 
@@ -801,4 +836,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, websocketService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];

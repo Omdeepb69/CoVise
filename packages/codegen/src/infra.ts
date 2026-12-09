@@ -219,7 +219,10 @@ export function nginxBlock(system: NormalizedSystem, node: NormalizedNode): Bloc
     .map((e) => (e.protocol === "http" ? { target: e.to, ...e.config } : null))
     .filter((r): r is NonNullable<typeof r> => r !== null)
     .sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path));
-  const upstreams = [...new Set(routes.map((r) => r.target))].sort();
+  const sockets = system.edges
+    .flatMap((e) => (e.from === node.id && e.protocol === "ws" ? [{ target: e.to, ...e.config }] : []))
+    .sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path));
+  const upstreams = [...new Set([...routes, ...sockets].map((r) => r.target))].sort();
   const lb = c<string>(node, "loadBalancing");
   const rate = c<boolean>(node, "rateLimitEnabled");
   const cache = c<boolean>(node, "cacheEnabled");
@@ -283,10 +286,42 @@ ${
     return exact ? `${body(`= ${prefix}`)}\n\n${body(location)}` : body(location);
   });
 
+  // WebSocket routes: the upgrade is passed on, and the connection stays open until the idle timeout.
+  // No tracing here: the span would last as long as the socket. The service traces each connect
+  // and message itself, and learns which gateway it sits behind from X-Covise-Caller.
+  const socketLocations = sockets.map((r) => {
+    const prefix = r.path.replace(/\/+$/, "");
+    return `        location ${r.path === "/" ? "/" : `${prefix}/`} {
+            otel_trace off;
+${rate ? `            limit_req zone=per_ip burst=${c<number>(node, "rateLimitBurst")} nodelay;\n` : ""}            proxy_pass http://up_${r.target};
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Request-ID $request_id;
+            proxy_set_header X-Covise-Caller ${node.id};
+            proxy_connect_timeout 2s;
+            proxy_send_timeout ${r.idleTimeoutSeconds}s;
+            proxy_read_timeout ${r.idleTimeoutSeconds}s;
+            proxy_next_upstream error;
+${addHeaders.filter((h) => !h.includes("X-Cache-Status")).map((h) => `            ${h}`).join("\n")}
+        }`;
+  });
+
   const conf = `# ${GENERATED_HEADER}
 load_module modules/ngx_otel_module.so;
 worker_processes auto;
-pid /tmp/nginx.pid;
+pid /tmp/nginx.pid;${
+  sockets.length
+    ? `
+# A graceful stop waits for open connections, and a WebSocket never finishes on its own.
+# After 5s nginx closes them: clients see the socket drop (1006) and reconnect.
+worker_shutdown_timeout 5s;`
+    : ""
+}
 
 events {
     worker_connections ${c<number>(node, "workerConnections")};
@@ -340,6 +375,16 @@ ${
 `
     : ""
 }${
+  sockets.length
+    ? `
+    # Upgrade requests keep "Connection: upgrade"; plain requests on a WebSocket route reuse keepalive connections.
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        "" "";
+    }
+`
+    : ""
+}${
   cache
     ? `
     proxy_cache_path /var/cache/nginx/edge levels=1:2 keys_zone=edge_cache:10m max_size=256m inactive=10m use_temp_path=off;
@@ -368,7 +413,7 @@ ${lb === "round_robin" ? "" : `        ${lb};\n`}        zone up_${u} 64k;
             return 200 "ok\\n";
         }
 
-${locations.join("\n\n")}
+${[...locations, ...socketLocations].join("\n\n")}
     }
 }
 `;

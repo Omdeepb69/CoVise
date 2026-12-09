@@ -92,6 +92,7 @@ const KEPT_METRICS = new Set([
   "postgresql.backends",
   "postgresql.connection.max",
   "postgresql.wal.lag",
+  "covise.websocket.connections",
   "mysql.threads",
   "mysql.buffer_pool.operations",
   "mongodb.connection.count",
@@ -284,7 +285,11 @@ export class LiveStore {
         }
       }
       if (span.kind === "server") {
-        if (span.parentSpanId) {
+        const caller = span.attributes["covise.caller"];
+        if (!span.parentSpanId && typeof caller === "string" && caller) {
+          // A WebSocket connect or message: the gateway does not trace sockets, and names itself in a header.
+          this.addFlow({ from: caller, to: span.node, protocol: "ws" }, span);
+        } else if (span.parentSpanId) {
           const parent = this.spanIndex.get(span.parentSpanId);
           if (parent) this.linkServer(span, parent);
           else {
@@ -489,6 +494,17 @@ export class LiveStore {
           value: `${backends} / ${max}`,
           level: used >= 0.95 ? "error" : used >= 0.8 ? "warn" : "ok",
           hint: "Open connections against max_connections. Every replica's pool counts.",
+        });
+      }
+    }
+    if (n?.type === "websocket-service") {
+      const open = this.sumAt(node, "covise.websocket.connections", at);
+      if (open !== undefined) {
+        const reporting = this.valuesAt(node, "covise.websocket.connections", at).length;
+        gauges.push({
+          label: "Open sockets",
+          value: String(open),
+          hint: `WebSockets held right now, across ${reporting} process${reporting === 1 ? "" : "es"}.`,
         });
       }
     }

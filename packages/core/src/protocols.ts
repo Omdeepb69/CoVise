@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"] as const;
+export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "ws"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
 export interface ProtocolInfo {
@@ -40,6 +40,12 @@ export const PROTOCOL_INFO: Record<Protocol, ProtocolInfo> = {
     style: "async",
     glyph: "triangle",
     description: "Append-only partitioned log. Consumers track offsets and can replay history.",
+  },
+  ws: {
+    label: "WebSocket",
+    style: "sync",
+    glyph: "circle",
+    description: "A long-lived two-way connection, opened by an HTTP upgrade. Either side can send at any time; the server pushes without being asked.",
   },
   mongo: {
     label: "MongoDB",
@@ -206,6 +212,24 @@ export const mongoEdgeConfig = z.object({
     .meta({ title: "Max pool size", description: "Connections per process (maxPoolSize). Total = pool size × processes × replicas." }),
 });
 
+export const wsEdgeConfig = z.object({
+  path: z
+    .string()
+    .regex(/^\/[A-Za-z0-9/_-]*$/, "Must start with '/'")
+    .default("/ws")
+    .meta({ title: "Route prefix", description: "WebSocket upgrades (and plain requests) under this prefix are proxied to the target." }),
+  idleTimeoutSeconds: z
+    .number()
+    .int()
+    .min(10)
+    .max(86400)
+    .default(3600)
+    .meta({
+      title: "Idle timeout (s)",
+      description: "The gateway closes a connection when nothing crosses it for this long. The server pings every 20s, so open sockets stay up.",
+    }),
+});
+
 export const EDGE_CONFIG = {
   http: httpEdgeConfig,
   sql: sqlEdgeConfig,
@@ -214,6 +238,7 @@ export const EDGE_CONFIG = {
   kafka: kafkaEdgeConfig,
   s3: s3EdgeConfig,
   mongo: mongoEdgeConfig,
+  ws: wsEdgeConfig,
 } satisfies Record<Protocol, z.ZodObject>;
 
 export interface EdgeConfigMap {
@@ -224,4 +249,5 @@ export interface EdgeConfigMap {
   kafka: z.output<typeof kafkaEdgeConfig>;
   s3: z.output<typeof s3EdgeConfig>;
   mongo: z.output<typeof mongoEdgeConfig>;
+  ws: z.output<typeof wsEdgeConfig>;
 }

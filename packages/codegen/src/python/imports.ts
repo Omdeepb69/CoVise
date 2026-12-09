@@ -1,5 +1,6 @@
 const STDLIB = new Set([
   "math",
+  "socket",
   "urllib",
   "inspect",
   "secrets",

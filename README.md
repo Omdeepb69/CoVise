@@ -272,6 +272,7 @@ explanation, whether they come from the canvas, the text or an AI agent.
 | Edge & ingress | Nginx gateway | `nginx` | Routes by path, load-balances replicas, optional per-client rate limit. |
 | Frontend | Next.js web app | `nextjs` | Server-rendered pages calling your services through a typed client. |
 | Compute | FastAPI service | `fastapi-service` | HTTP service; replicas, processes, idempotency keys. |
+| Compute | WebSocket service | `websocket-service` | Long-lived sockets in rooms behind the gateway (a new `ws` connection). With Redis, `hub.publish` reaches sockets on every replica; open sockets show live. |
 | Compute | Background worker | `worker` | Consumes RabbitMQ queues and Kafka topics. |
 | Compute | Saga orchestrator | `saga` | Multi-step workflows with compensations, retries and leases. |
 | Compute | Read model (CQRS) | `read-model` | Projects Kafka events into its own tables, exactly once, with rebuilds. |
@@ -351,6 +352,7 @@ npm run e2e:pooler       # the tutorial system with PgBouncer in front of Postgr
 npm run e2e:replica      # the tutorial system reading stats from a streaming replica: lag, read-only, stale reads
 npm run e2e:mysql        # a service built through MCP on MySQL: migrations, rows, live queries
 npm run e2e:mongodb      # a service built through MCP on MongoDB: documents, live queries, quiet health checks
+npm run e2e:websocket    # chat on 2 replicas: a message crosses replicas through Redis, open sockets live
 npm run e2e:chaos        # injects every kind of fault into a real stack, measures its effect, checks it reverts
 npm run e2e:challenges   # each challenge's starter fails and a known solution passes, on real stacks
 npm run e2e:mcp          # the MCP server over stdio against a real stack: design, generate, run, metrics, traces, bottleneck, restart

@@ -118,6 +118,9 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
       });
     }
     notModelled.add(`${target.id}'s own CPU (nginx forwards tens of thousands of requests per second per core)`);
+    for (const e of system.edges.filter((x) => x.from === target.id && x.protocol === "ws")) {
+      notModelled.add(`WebSockets to ${e.to}: a load test of HTTP requests does not open sockets, and their cost is open connections and fan-out, not requests per second`);
+    }
   }
 
   // Per service: the routes the mix sends to it, their share and measured time.

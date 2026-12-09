@@ -410,6 +410,63 @@ layout: {}
     expect(file("services/api/gen/telemetry.py")).toContain("PymongoInstrumentor().instrument(tracer_provider=provider)");
   });
 
+  it("generates a WebSocket service: upgrade on the gateway, rooms fanned out through Redis, sockets counted", () => {
+    const m = parseSystem(`version: 1
+name: chat
+nodes:
+  gateway: { type: nginx }
+  realtime: { type: websocket-service }
+  cache: { type: redis, config: {} }
+edges:
+  - { from: gateway, to: realtime, config: { path: /live, idleTimeoutSeconds: 120 } }
+  - { from: realtime, to: cache, config: { keyPrefix: "chat:" } }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const file = (path: string) => out.files.find((f) => f.path === path)!.content;
+    const conf = file("infra/gateway/nginx.conf");
+    expect(conf).toContain("map $http_upgrade $connection_upgrade");
+    expect(conf).toContain("worker_shutdown_timeout 5s;");
+    const location = conf.slice(conf.indexOf("location /live/ {"), conf.indexOf("}", conf.indexOf("location /live/ {")));
+    expect(location).toContain("otel_trace off;");
+    expect(location).toContain("proxy_set_header Connection $connection_upgrade;");
+    expect(location).toContain("proxy_read_timeout 120s;");
+    expect(location).toContain("proxy_set_header X-Covise-Caller gateway;");
+    expect(location).not.toContain("proxy_cache");
+    const realtime = file("services/realtime/gen/realtime.py");
+    expect(realtime).toContain('CHANNEL_PREFIX = "chat:realtime:room:"');
+    expect(realtime).toContain("await resources.cache.publish(CHANNEL_PREFIX + room, data)");
+    expect(file("services/realtime/app/routes.py")).toContain('@router.websocket("/live/{room}")');
+    const main = file("services/realtime/gen/main.py");
+    expect(main.indexOf("await hub.stop()")).toBeLessThan(main.indexOf("await resources.stop()"));
+    const telemetry = file("services/realtime/gen/telemetry.py");
+    expect(telemetry).toContain('excluded_urls="/healthz,/readyz,^wss?://"');
+    expect(telemetry).toContain('"covise.websocket.connections"');
+    const collector = parseYaml(file("infra/otel-collector/config.yaml"));
+    expect(collector.service.pipelines["metrics/services"].receivers).toEqual(["otlp"]);
+  });
+
+  it("leaves a system without WebSockets as it was: no upgrade map, no services metrics pipeline", () => {
+    const m = parseSystem(`version: 1
+name: plain
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service }
+edges:
+  - { from: gateway, to: api }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    const file = (path: string) => out.files.find((f) => f.path === path)!.content;
+    expect(file("infra/gateway/nginx.conf")).not.toContain("upgrade");
+    expect(file("infra/gateway/nginx.conf")).not.toContain("worker_shutdown_timeout");
+    expect(parseYaml(file("infra/otel-collector/config.yaml")).service.pipelines["metrics/services"]).toBeUndefined();
+    expect(file("services/api/gen/telemetry.py")).not.toContain("MeterProvider");
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

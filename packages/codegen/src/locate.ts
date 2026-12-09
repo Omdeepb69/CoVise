@@ -101,7 +101,12 @@ function edgeLocation(system: NormalizedSystem, index: number, read: ReadProject
   if (from.type === "nginx") {
     const path = `infra/${from.id}/nginx.conf`;
     const text = read(path);
-    if (text !== undefined) return { path, line: lineOf(text, new RegExp(`^\\s*upstream\\s+up_${escape(edge.to)}\\s*\\{`)) ?? 0 };
+    if (text !== undefined) {
+      // A WebSocket route: its location block, where the upgrade and idle timeout are.
+      const prefix = edge.protocol === "ws" ? edge.config.path.replace(/\/+$/, "") : undefined;
+      const location = prefix === undefined ? undefined : lineOf(text, new RegExp(`^\\s*location\\s+${escape(prefix || "")}/\\s*\\{`));
+      return { path, line: location ?? lineOf(text, new RegExp(`^\\s*upstream\\s+up_${escape(edge.to)}\\s*\\{`)) ?? 0 };
+    }
   }
 
   const service = pythonSymbols(system).find((s) => s.id === from.id);
@@ -126,7 +131,7 @@ function edgeLocation(system: NormalizedSystem, index: number, read: ReadProject
     const symbol = [...symbols].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))[0]!;
     const short = symbol.name.split(".").at(-1)!;
     const files = { handler: "app/handlers.py", dependency: "gen/deps.py", publisher: "gen/messaging.py", resource: "gen/resources.py" };
-    const path = `${service.dir}/${files[symbol.kind]}`;
+    const path = `${service.dir}/${symbol.name.startsWith("gen.realtime.") ? "gen/realtime.py" : files[symbol.kind]}`;
     const text = read(path);
     if (text !== undefined) {
       const line = lineOf(text, new RegExp(`^(\\s*(async\\s+)?def\\s+${escape(short)}\\b|${escape(short)}\\s*[:=]|\\s+${escape(short)}\\s*[:=])`)) ?? 0;
