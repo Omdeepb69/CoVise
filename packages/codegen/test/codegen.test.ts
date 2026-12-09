@@ -1,0 +1,272 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseSystem, type SystemModel } from "@covise/core";
+import { registry } from "@covise/blocks";
+import { generate, writeFiles } from "../src/index.js";
+
+async function fixture(): Promise<SystemModel> {
+  const parsed = parseSystem(await readFile(join(__dirname, "../../../e2e/fixtures/shop.yaml"), "utf8"));
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.model;
+}
+
+let dir = "";
+beforeEach(async () => {
+  dir = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "covise-test-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("generate", () => {
+  it("is deterministic", async () => {
+    const m = await fixture();
+    const a = generate(m, registry);
+    const b = generate(m, registry);
+    expect(a.ok).toBe(true);
+    expect(a.files).toEqual(b.files);
+  });
+
+  it("refuses to generate when the design has errors", () => {
+    const parsed = parseSystem("version: 1\nnodes:\n  x: { type: nope }\n");
+    if (!parsed.ok) throw new Error(parsed.error);
+    const r = generate(parsed.model, registry);
+    expect(r.ok).toBe(false);
+    expect(r.files).toHaveLength(0);
+  });
+
+  it("wires connections into compose environment and dependencies", async () => {
+    const r = generate(await fixture(), registry);
+    const compose = r.files.find((f) => f.path === "docker-compose.yml")!.content;
+    expect(compose).toContain("DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app");
+    expect(compose).toContain("EVENTS_BOOTSTRAP_SERVERS: events:9092");
+    expect(compose).toMatch(/api-migrate:\n\s+condition: service_completed_successfully/);
+    expect(compose).toContain("--topic item-events --partitions 3");
+    expect(compose).toContain("--topic item-events.dlt");
+  });
+
+  it("bounds every phase of an HTTP call by the connection's timeout, opening a connection included", () => {
+    const parsed = parseSystem(`version: 1
+nodes:
+  api: { type: fastapi-service }
+  fast: { type: external-api }
+  slow: { type: external-api }
+edges:
+  - { from: api, to: fast, config: { timeoutMs: 800 } }
+  - { from: api, to: slow, config: { timeoutMs: 30000 } }
+`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const resources = generate(parsed.model, registry).files.find((f) => f.path === "services/api/gen/resources.py")!.content;
+    // A slow network must not hold a call past timeoutMs while it connects.
+    expect(resources).toContain("timeout=httpx.Timeout(0.8, connect=0.8)");
+    expect(resources).toContain("timeout=httpx.Timeout(30.0, connect=2.0)");
+  });
+
+  it("generates one typed publisher per queue and a handler per consumed channel", async () => {
+    const r = generate(await fixture(), registry);
+    const messaging = r.files.find((f) => f.path === "services/api/gen/messaging.py")!.content;
+    expect(messaging).toContain("async def publish_tasks(");
+    expect(messaging).toContain("async def send_item_events(");
+    expect(messaging).toContain("Consumed by: worker.");
+    const handlers = r.files.find((f) => f.path === "services/worker/app/handlers.py")!;
+    expect(handlers.owner).toBe("scaffold");
+    expect(handlers.content).toContain("async def handle_tasks(");
+    expect(handlers.content).toContain("async def handle_item_events(");
+  });
+
+  it("wraps only connections with a circuit breaker, and keeps CircuitOpen importable either way", async () => {
+    const r = generate(await fixture(), registry);
+    const file = (path: string) => r.files.find((f) => f.path === path)?.content;
+    const resources = file("services/api/gen/resources.py")!;
+    expect(resources.match(/CircuitBreakerTransport\(/g)).toHaveLength(1);
+    expect(resources).toMatch(/CircuitBreakerTransport\(\s+httpx\.AsyncHTTPTransport\(retries=2\),\s+dependency="llm",\s+failure_threshold=3,\s+open_seconds=5,/);
+    expect(file("services/api/gen/circuit.py")).toContain("class CircuitOpen(httpx.TransportError)");
+    const routes = file("services/api/app/routes.py")!;
+    const llm = routes.slice(routes.indexOf("async def call_llm"));
+    expect(llm.indexOf("except CircuitOpen")).toBeGreaterThan(0);
+    expect(llm.indexOf("except CircuitOpen")).toBeLessThan(llm.indexOf("except httpx.TransportError"));
+    expect(file("services/worker/gen/circuit.py")).toBeUndefined(); // the worker makes no HTTP calls
+  });
+
+  it("generates a Next.js app wired to the API it calls, with user-owned pages", async () => {
+    const r = generate(await fixture(), registry);
+    const out = (path: string) => r.files.find((f) => f.path === path);
+    expect(out("services/web/gen/server.ts")?.content).toContain('baseUrl: process.env.API_BASE_URL ?? "http://api:8000"');
+    expect(out("services/web/gen/server.ts")?.content).toContain("fetchWithTimeout(5000)");
+    // The gateway serves the API at /api with the prefix stripped, so the browser client uses that prefix.
+    expect(out("services/web/gen/browser.ts")?.content).toContain('baseUrl: "/api"');
+    expect(out("services/web/gen/telemetry.ts")?.content).toContain("propagateContextUrls: [/^http:\\/\\/api:8000(\\/|$)/]");
+    expect(out("services/web/gen/next.ts")?.content).toContain('basePath: ""');
+    for (const path of ["app/page.tsx", "app/actions.ts", "app/create-item.tsx", "package.json", "next.config.ts", "api/api.d.ts"]) {
+      expect(out(`services/web/${path}`)?.owner, path).toBe("scaffold");
+    }
+    expect(out("services/web/app/actions.ts")?.content).toContain('"Idempotency-Key": key');
+    expect(out("services/web/app/page.tsx")?.content).toContain('export const dynamic = "force-dynamic"');
+    const pkg = JSON.parse(out("services/web/package.json")!.content) as { dependencies: Record<string, string> };
+    expect(Object.values(pkg.dependencies).every((v) => /^\d+\.\d+\.\d+$/.test(v))).toBe(true);
+    const compose = out("docker-compose.yml")!.content;
+    expect(compose).toMatch(/\n  web:\n    build:\n      context: \.\/services\/web\n/);
+    const nginx = out("infra/gateway/nginx.conf")!.content;
+    expect(nginx).toContain("server web:8000 resolve");
+    expect(nginx).toContain("proxy_set_header X-Forwarded-Host $http_host;");
+
+    // Routed under a prefix, the app uses it as its base path.
+    const m = await fixture();
+    const route = m.edges!.find((e) => e.from === "gateway" && e.to === "web")!;
+    route.config = { path: "/shop" };
+    const prefixed = generate(m, registry).files;
+    expect(prefixed.find((f) => f.path === "services/web/gen/next.ts")?.content).toContain('basePath: "/shop"');
+    // nginx must not bounce /shop to /shop/ (Next.js redirects /shop/ back to /shop), and its redirects keep the port.
+    const conf = prefixed.find((f) => f.path === "infra/gateway/nginx.conf")!.content;
+    expect(conf).toContain("location = /shop {");
+    expect(conf).toContain("location /shop/ {");
+    expect(conf).toContain("absolute_redirect off;");
+    expect(conf).not.toContain("location = /api {");
+  });
+
+  it("generates a read model: offsets stored with each update, a rebuild epoch, and item tables from item events", async () => {
+    const r = generate(await fixture(), registry);
+    const out = (path: string) => r.files.find((f) => f.path === path);
+    const engine = out("services/catalog/gen/projection.py")!.content;
+    expect(engine).toContain('"item-events": "events",');
+    // The epoch and the offset are read under lock in the same transaction as the update.
+    expect(engine).toContain("with_for_update(read=True)");
+    expect(engine).toContain("await projection.apply(event, ctx, session)");
+    expect(engine).toContain("seek_to_beginning");
+    const env = out("services/catalog/migrations/env.py")!.content;
+    expect(env).toContain('CREATE TABLE IF NOT EXISTS "catalog".covise_projection_offset (');
+    expect(out("services/catalog/migrations/versions/0001_create_read_model.py")?.content).toContain('"item_views"');
+    expect(out("services/catalog/app/projection.py")?.owner).toBe("scaffold");
+    expect(out("services/catalog/app/routes.py")?.content).toContain('@router.get("/stats")');
+    // The writer now publishes deletes too, through the outbox, keyed like the create.
+    const routes = out("services/api/app/routes.py")!.content;
+    const del = routes.slice(routes.indexOf("async def delete_item"));
+    expect(del).toContain('{"type": "item.deleted", "item_id": item_id}');
+    expect(del).toContain('key=str(item_id), message_id=f"item.deleted:{item_id}"');
+    expect(del.indexOf("item.deleted")).toBeLessThan(del.indexOf("await session.commit()"));
+  });
+
+  it("generates a saga orchestrator: engine, state tables, and an example saga that undoes what it can", async () => {
+    const r = generate(await fixture(), registry);
+    const out = (path: string) => r.files.find((f) => f.path === path);
+    expect(out("services/checkout/gen/saga.py")?.content).toContain("with_for_update(skip_locked=True)");
+    expect(out("services/checkout/gen/saga.py")?.content).toContain("sagas.c.lease_token == token");
+    expect(out("services/checkout/gen/saga.py")?.content).toContain("STEP_TIMEOUT_SECONDS = 5\n");
+    expect(out("services/checkout/gen/main.py")?.content).toContain("register(*SAGAS)");
+    const env = out("services/checkout/migrations/env.py")!.content;
+    expect(env).toContain('CREATE TABLE IF NOT EXISTS "checkout".covise_saga (');
+    expect(env).toContain('"covise_saga_event"');
+    // No items scaffold in an orchestrator.
+    expect(out("services/checkout/app/routes.py")).toBeUndefined();
+    expect(out("services/checkout/migrations/versions/0001_create_items.py")).toBeUndefined();
+    const sagas = out("services/checkout/app/sagas.py")!;
+    expect(sagas.owner).toBe("scaffold");
+    // Undoable steps first, third parties last, in the order the diagram connects them.
+    const order = ["create_api_item", "notify_llm", "notify_flaky"].map((s) => sagas.content.indexOf(`Step("${s}"`));
+    expect(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    expect(sagas.content).toContain('Step("create_api_item", create_api_item, compensate=delete_api_item)');
+    // The participant can be undone: its scaffold gains a DELETE that also clears the cache.
+    const routes = out("services/api/app/routes.py")!.content;
+    expect(routes).toContain('@router.delete("/items/{item_id}"');
+    expect(routes.slice(routes.indexOf("async def delete_item"))).toContain("await cache.delete(");
+  });
+
+  it("claims idempotency keys in the route's own session, only when the option is on", async () => {
+    const file = (r: ReturnType<typeof generate>, path: string) => r.files.find((f) => f.path === path)?.content;
+    const on = generate(await fixture(), registry);
+    expect(file(on, "services/api/gen/deps.py")).toContain("await claim(session, request)");
+    expect(file(on, "services/api/gen/main.py")).toContain("app.add_middleware(IdempotencyMiddleware)");
+    const main = file(on, "services/api/gen/main.py")!;
+    expect(main.indexOf("IdempotencyMiddleware)")).toBeLessThan(main.indexOf("add_middleware(RequestContextMiddleware)"));
+    expect(file(on, "services/api/migrations/env.py")).toContain('CREATE TABLE IF NOT EXISTS "api".covise_idempotency');
+
+    const m = await fixture();
+    delete m.nodes.api!.config!.idempotencyKeys;
+    const off = generate(m, registry);
+    expect(file(off, "services/api/gen/idempotency.py")).toBeUndefined();
+    expect(file(off, "services/api/gen/deps.py")).not.toContain("claim");
+    expect(file(off, "services/api/migrations/env.py")).not.toContain("covise_idempotency (");
+  });
+
+  it("stages outbox publishes in the caller's transaction and starts a relay", async () => {
+    const outbox = generate(await fixture(), registry);
+    const file = (r: typeof outbox, path: string) => r.files.find((f) => f.path === path)?.content;
+    expect(file(outbox, "services/api/gen/messaging.py")).toContain("session: AsyncSession,");
+    expect(file(outbox, "services/api/gen/outbox.py")).toContain("with_for_update(skip_locked=True)");
+    expect(file(outbox, "services/api/migrations/env.py")).toContain("covise_outbox");
+    expect(file(outbox, "services/api/gen/main.py")).toContain("relay.start()");
+    const route = file(outbox, "services/api/app/routes.py")!;
+    expect(route.indexOf("await publish_tasks(event, session=session")).toBeLessThan(route.indexOf("await session.commit()"));
+
+    const m = await fixture();
+    for (const e of m.edges ?? []) if (e.config && "delivery" in e.config) delete e.config.delivery;
+    const direct = generate(m, registry);
+    expect(file(direct, "services/api/gen/outbox.py")).toBeUndefined();
+    expect(file(direct, "services/api/migrations/env.py")).not.toContain("covise_outbox (");
+    expect(file(direct, "services/api/app/routes.py")).toContain("Dual write");
+  });
+});
+
+describe("writeFiles", () => {
+  it("never overwrites user files and leaves gen files alone on a second run", async () => {
+    const m = await fixture();
+    const files = generate(m, registry).files;
+    await writeFiles(dir, files);
+    const routes = join(dir, "services/api/app/routes.py");
+    await writeFile(routes, "# mine\n");
+    const second = await writeFiles(dir, files);
+    expect(await readFile(routes, "utf8")).toBe("# mine\n");
+    expect(second.written).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+  });
+
+  it("does not bring back a user file the user deleted, unless its whole folder is gone", async () => {
+    const files = generate(await fixture(), registry).files;
+    await writeFiles(dir, files);
+    const migration = join(dir, "services/api/migrations/versions/0001_create_items.py");
+    await rm(migration);
+    const second = await writeFiles(dir, files);
+    expect(second.declined).toContain("services/api/migrations/versions/0001_create_items.py");
+    expect(existsSync(migration)).toBe(false);
+
+    await rm(join(dir, "services/api"), { recursive: true });
+    const third = await writeFiles(dir, files);
+    expect(third.created).toContain("services/api/migrations/versions/0001_create_items.py");
+    expect(existsSync(migration)).toBe(true);
+  });
+
+  it("detects hand edits to generated files instead of overwriting them", async () => {
+    const files = generate(await fixture(), registry).files;
+    await writeFiles(dir, files);
+    const settings = join(dir, "services/api/gen/settings.py");
+    await writeFile(settings, "# hacked\n");
+    const changed = files.map((f) => (f.path === "services/api/gen/settings.py" ? { ...f, content: `${f.content}# v2\n` } : f));
+    const report = await writeFiles(dir, changed);
+    expect(report.conflicts.map((c) => c.path)).toEqual(["services/api/gen/settings.py"]);
+    expect(await readFile(settings, "utf8")).toBe("# hacked\n");
+    const forced = await writeFiles(dir, changed, { force: true });
+    expect(forced.written).toContain("services/api/gen/settings.py");
+  });
+
+  it("removes generated files that are no longer produced", async () => {
+    const files = generate(await fixture(), registry).files;
+    await writeFiles(dir, files);
+    const report = await writeFiles(dir, files.filter((f) => f.path !== "infra/files/s3.json"));
+    expect(report.removed).toEqual(["infra/files/s3.json"]);
+  });
+
+  it("appends a stub handler when a new consume edge is drawn", async () => {
+    const m = await fixture();
+    await writeFiles(dir, generate(m, registry).files);
+    m.edges.push({ from: "worker", to: "mq", config: { mode: "consume", queue: "emails" } });
+    m.edges.push({ from: "api", to: "mq", config: { queue: "emails" } });
+    const report = await writeFiles(dir, generate(m, registry).files);
+    expect(report.appended).toContain("services/worker/app/handlers.py");
+    const handlers = await readFile(join(dir, "services/worker/app/handlers.py"), "utf8");
+    expect(handlers).toContain("async def handle_emails(");
+    expect(handlers.match(/async def handle_tasks\(/g)).toHaveLength(1);
+  });
+});

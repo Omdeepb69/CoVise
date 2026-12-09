@@ -1,0 +1,604 @@
+import { z } from "zod";
+import type { BlockManifest } from "@covise/core";
+import { hostPort, logLevel, memoryMb, pythonVersion, replicas } from "./fields.js";
+
+export const nginx = {
+  type: "nginx",
+  label: "Nginx gateway",
+  category: "edge",
+  icon: "gateway",
+  defaultId: "gateway",
+  technology: "nginx 1.29",
+  description: "Reverse proxy and load balancer. The single public entrypoint that routes, limits and caches traffic.",
+  serves: [],
+  calls: ["http"],
+  entrypoint: true,
+  config: z.object({
+    hostPort: hostPort(8080, "Public port", "Port on your machine. Open http://localhost:<port> to reach the system."),
+    loadBalancing: z
+      .enum(["round_robin", "least_conn", "ip_hash"])
+      .default("least_conn")
+      .meta({
+        title: "Load balancing",
+        description:
+          "round_robin: take turns. least_conn: send to the replica with fewest active requests (best for uneven request cost). ip_hash: pin each client to one replica (sticky sessions).",
+      }),
+    rateLimitEnabled: z
+      .boolean()
+      .default(true)
+      .meta({ title: "Rate limiting", description: "Reject excess requests per client IP with 429 instead of letting them overload the backend.", group: "protection" }),
+    rateLimitRps: z
+      .number()
+      .int()
+      .min(1)
+      .max(100_000)
+      .default(100)
+      .meta({ title: "Requests per second", description: "Sustained rate allowed per client IP.", group: "protection" }),
+    rateLimitBurst: z
+      .number()
+      .int()
+      .min(0)
+      .max(100_000)
+      .default(200)
+      .meta({ title: "Burst", description: "Extra requests allowed in a short spike before limiting starts.", group: "protection" }),
+    clientMaxBodyMb: z
+      .number()
+      .int()
+      .min(1)
+      .max(1024)
+      .default(10)
+      .meta({ title: "Max request body (MB)", description: "Larger uploads are rejected with 413.", group: "protection" }),
+    cacheEnabled: z
+      .boolean()
+      .default(false)
+      .meta({ title: "Response cache", description: "Cache successful GET responses at the edge. Requests served from cache never reach your service.", group: "performance" }),
+    cacheTtlSeconds: z
+      .number()
+      .int()
+      .min(1)
+      .max(86_400)
+      .default(30)
+      .meta({ title: "Cache TTL (s)", description: "How long a cached response stays fresh. Longer is faster and more stale.", group: "performance" }),
+    gzip: z.boolean().default(true).meta({ title: "Gzip compression", description: "Compress text responses. Saves bandwidth at a small CPU cost.", group: "performance" }),
+    keepaliveConnections: z
+      .number()
+      .int()
+      .min(0)
+      .max(1024)
+      .default(32)
+      .meta({ title: "Upstream keepalive", description: "Idle connections kept open to each upstream, so requests skip the TCP handshake.", group: "performance" }),
+    securityHeaders: z
+      .boolean()
+      .default(true)
+      .meta({ title: "Security headers", description: "Add X-Content-Type-Options, X-Frame-Options and Referrer-Policy.", group: "protection" }),
+    workerConnections: z
+      .number()
+      .int()
+      .min(256)
+      .max(65_535)
+      .default(4096)
+      .meta({ title: "Worker connections", description: "Concurrent connections each nginx worker can hold.", group: "advanced" }),
+    memoryMb: memoryMb(64, 32),
+  }),
+  learn: {
+    summary:
+      "Nginx terminates client connections and forwards requests to healthy replicas. Putting it in front lets you scale, limit, cache and secure every service in one place.",
+    useWhen: [
+      "You need one public entrypoint in front of several services",
+      "You want rate limiting, TLS, compression or caching without touching application code",
+      "You run more than one replica and need load balancing",
+    ],
+    avoidWhen: ["You need per-user auth, quotas or API keys: that is an API gateway (Kong, Envoy) job"],
+    pitfalls: [
+      "Timeouts longer than the client's make nginx keep working on requests the client already abandoned",
+      "ip_hash breaks even load when many users share one IP (corporate NAT)",
+      "Caching responses that depend on cookies or auth headers can leak one user's data to another",
+    ],
+    scaling:
+      "One nginx handles tens of thousands of requests per second. It is rarely the bottleneck, but it is a single point of failure: in production run two behind a cloud load balancer.",
+  },
+} satisfies BlockManifest;
+
+export const fastapiService = {
+  type: "fastapi-service",
+  label: "FastAPI service",
+  category: "compute",
+  icon: "service",
+  defaultId: "api",
+  technology: "Python · FastAPI · Uvicorn",
+  description: "Stateless HTTP service. Business logic lives in app/, wiring to every dependency is generated in gen/.",
+  serves: ["http"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3"],
+  config: z.object({
+    replicas: replicas(2),
+    processes: z
+      .number()
+      .int()
+      .min(1)
+      .max(16)
+      .default(1)
+      .meta({ title: "Processes per replica", description: "Uvicorn worker processes. Python runs one CPU core per process.", group: "resources" }),
+    memoryMb: memoryMb(256),
+    logLevel: logLevel(),
+    pythonVersion: pythonVersion(),
+    idempotencyKeys: z
+      .boolean()
+      .default(false)
+      .meta({
+        title: "Idempotency keys",
+        description:
+          "Honour the Idempotency-Key header on POST and PATCH: a retry with the same key replays the first response instead of doing the work again. The key is saved in the same transaction as your data, so it needs a database connection, and it protects only routes that take the database session and commit: a route that only calls a third party runs again on retry.",
+      }),
+  }),
+  learn: {
+    summary:
+      "A stateless service keeps nothing in memory between requests: state lives in databases, caches and queues. That is what lets you add replicas freely and lose any one of them safely.",
+    useWhen: ["Request/response APIs", "Anything a user waits on that finishes in well under a second"],
+    avoidWhen: ["Work that takes seconds or longer: publish it to a queue and let a worker do it"],
+    pitfalls: [
+      "Calling another service without a timeout: one slow dependency then holds every worker hostage",
+      "Storing sessions or caches in process memory: they vanish on restart and differ between replicas",
+      "Blocking calls (requests, time.sleep) inside async handlers stall the whole event loop",
+    ],
+    scaling: "Scale out with replicas. Throughput ≈ replicas × processes × (1 / average request time) for CPU-bound work.",
+  },
+} satisfies BlockManifest;
+
+export const worker = {
+  type: "worker",
+  label: "Background worker",
+  category: "compute",
+  icon: "worker",
+  defaultId: "worker",
+  technology: "Python · asyncio",
+  description: "Consumes queues and topics and runs slow or deferred work outside the request path.",
+  serves: [],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3"],
+  config: z.object({
+    replicas: replicas(1),
+    memoryMb: memoryMb(256),
+    logLevel: logLevel(),
+    pythonVersion: pythonVersion(),
+  }),
+  learn: {
+    summary:
+      "Workers decouple accepting work from doing it. The API answers quickly with 202 Accepted while workers drain the queue at their own pace.",
+    useWhen: ["Emails, image processing, reports, webhooks, anything slow or retryable", "Smoothing traffic spikes"],
+    avoidWhen: ["The user needs the result in the same response"],
+    pitfalls: [
+      "Delivery is at-least-once: handlers must be idempotent because the same message can arrive twice",
+      "Retrying forever on a poison message blocks the queue: cap retries and dead-letter",
+      "Queue depth growing steadily means consumers are slower than producers: add replicas",
+    ],
+    scaling:
+      "Add replicas to drain faster. For Kafka, parallelism is capped by partition count; for RabbitMQ by prefetch and replicas.",
+  },
+} satisfies BlockManifest;
+
+export const postgres = {
+  type: "postgres",
+  label: "PostgreSQL",
+  category: "database",
+  icon: "database",
+  defaultId: "db",
+  technology: "PostgreSQL",
+  description: "Relational database with transactions, constraints and indexes. The default choice for business data.",
+  serves: ["sql"],
+  calls: [],
+  config: z.object({
+    version: z.enum(["17", "16"]).default("17").meta({ title: "Version" }),
+    database: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "Database name" }),
+    user: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "User" }),
+    password: z
+      .string()
+      .min(8)
+      .default("app-dev-password")
+      .meta({ title: "Password", description: "Local development only. Deployments read it from a secrets manager.", group: "advanced" }),
+    maxConnections: z
+      .number()
+      .int()
+      .min(10)
+      .max(5000)
+      .default(100)
+      .meta({ title: "max_connections", description: "Each connection is a server process using several MB. More is not free." }),
+    sharedBuffersMb: z
+      .number()
+      .int()
+      .min(16)
+      .max(8192)
+      .default(128)
+      .meta({ title: "shared_buffers (MB)", description: "Postgres's own page cache. Typically 25% of the machine's memory.", group: "advanced" }),
+    memoryMb: memoryMb(512),
+  }),
+  learn: {
+    summary:
+      "Postgres gives you ACID transactions: a group of writes either all happens or none does, and concurrent users see consistent data.",
+    useWhen: ["Data with relationships and constraints", "You need transactions across rows or tables", "You are not sure yet: it is the safe default"],
+    avoidWhen: ["Write volume beyond one primary's capacity (shard, or pick Cassandra)", "Blob storage: put files in S3 and the key in Postgres"],
+    pitfalls: [
+      "Connection exhaustion: replicas × processes × pool size adds up fast. Use PgBouncer at scale",
+      "Missing indexes turn simple queries into full table scans as data grows",
+      "Long transactions hold locks and block vacuum",
+    ],
+    scaling:
+      "Scale reads with replicas, writes vertically first, then by partitioning or sharding. One well-tuned primary handles thousands of transactions per second.",
+  },
+} satisfies BlockManifest;
+
+export const redis = {
+  type: "redis",
+  label: "Redis",
+  category: "cache",
+  icon: "cache",
+  defaultId: "cache",
+  technology: "Redis 7.4",
+  description: "In-memory data store for caching, sessions, counters, rate limits and locks.",
+  serves: ["redis"],
+  calls: [],
+  config: z.object({
+    maxMemoryMb: z
+      .number()
+      .int()
+      .min(16)
+      .max(16384)
+      .default(128)
+      .meta({ title: "maxmemory (MB)", description: "When full, Redis evicts keys according to the eviction policy." }),
+    evictionPolicy: z
+      .enum(["allkeys-lru", "allkeys-lfu", "volatile-lru", "volatile-ttl", "noeviction"])
+      .default("allkeys-lru")
+      .meta({
+        title: "Eviction policy",
+        description:
+          "allkeys-lru: drop least recently used keys (pure cache). volatile-*: only drop keys with a TTL. noeviction: reject writes when full (use when Redis holds data you cannot lose).",
+      }),
+    persistence: z
+      .enum(["none", "rdb", "aof"])
+      .default("none")
+      .meta({
+        title: "Persistence",
+        description: "none: pure cache, empty after restart. rdb: periodic snapshots. aof: log every write (safest, slowest).",
+      }),
+    memoryMb: memoryMb(192),
+  }),
+  learn: {
+    summary:
+      "Redis keeps data in RAM, so reads take microseconds. As a cache it absorbs read traffic that would otherwise hit your database.",
+    useWhen: ["Caching expensive reads (cache-aside)", "Sessions, counters, rate limiting, leaderboards", "Short-lived distributed locks"],
+    avoidWhen: ["It would be your only copy of important data", "Data larger than memory"],
+    pitfalls: [
+      "Every cached key needs a TTL or an invalidation path, otherwise users see stale data forever",
+      "Cache stampede: a hot key expires and thousands of requests hit the database at once",
+      "Big keys (huge lists or hashes) block the single-threaded server",
+    ],
+    scaling: "One instance serves roughly 100k operations per second. Beyond that, Redis Cluster shards keys across nodes.",
+  },
+} satisfies BlockManifest;
+
+export const rabbitmq = {
+  type: "rabbitmq",
+  label: "RabbitMQ",
+  category: "messaging",
+  icon: "queue",
+  defaultId: "mq",
+  technology: "RabbitMQ 4.1",
+  description: "Message broker with queues. Each message goes to one consumer and is deleted when acknowledged.",
+  serves: ["amqp"],
+  calls: [],
+  config: z.object({
+    managementUi: z
+      .boolean()
+      .default(true)
+      .meta({ title: "Management UI", description: "Web dashboard showing queues, rates and consumers." }),
+    managementHostPort: hostPort(15672, "Management UI port", "Open http://localhost:<port> and sign in with the user and password below."),
+    user: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "User", group: "advanced" }),
+    password: z
+      .string()
+      .min(8)
+      .default("app-dev-password")
+      .meta({ title: "Password", description: "Local development only. The built-in guest user only works from inside the broker container.", group: "advanced" }),
+    memoryMb: memoryMb(512, 256),
+  }),
+  learn: {
+    summary:
+      "RabbitMQ is a smart broker: it routes, tracks and redelivers messages. Consumers acknowledge each message, and unacknowledged messages are redelivered.",
+    useWhen: ["Task queues: one message, one worker", "Per-message retries, priorities, delays and dead-lettering", "Moderate throughput (thousands to tens of thousands per second)"],
+    avoidWhen: ["You need to replay history or let many independent consumers read the same stream: use Kafka"],
+    pitfalls: [
+      "Queues are not databases: very long queues consume broker memory and slow everything down",
+      "Without a dead-letter queue, a poison message is retried forever",
+      "Auto-ack loses messages when a worker crashes mid-task",
+    ],
+    scaling: "Scale consumers horizontally. A single queue lives on one node, so very hot queues should be split.",
+  },
+} satisfies BlockManifest;
+
+export const kafka = {
+  type: "kafka",
+  label: "Apache Kafka",
+  category: "messaging",
+  icon: "stream",
+  defaultId: "events",
+  technology: "Apache Kafka 3.9 (KRaft)",
+  description: "Distributed append-only log. Records stay for the retention period and any number of consumer groups can read them.",
+  serves: ["kafka"],
+  calls: [],
+  config: z.object({
+    retentionHours: z
+      .number()
+      .int()
+      .min(1)
+      .max(8760)
+      .default(168)
+      .meta({ title: "Retention (hours)", description: "Records are kept this long whether or not anyone read them, so consumers can replay." }),
+    memoryMb: memoryMb(768, 512),
+  }),
+  learn: {
+    summary:
+      "Kafka is a dumb broker with smart consumers: it only appends to a log. Each consumer group tracks its own offset, so many systems can independently read the same events.",
+    useWhen: ["Event streams many services react to", "High throughput (hundreds of thousands of records per second)", "Replaying history to rebuild state or backfill a new service"],
+    avoidWhen: ["Per-message routing, priorities or delays", "Low volume task queues where RabbitMQ is simpler"],
+    pitfalls: [
+      "Ordering holds only within a partition: pick the key so related events share one",
+      "Consumer parallelism cannot exceed the partition count",
+      "Committing offsets before processing loses data on crash; committing after means duplicates are possible",
+    ],
+    scaling: "Add partitions and brokers. Throughput scales nearly linearly with partitions.",
+  },
+} satisfies BlockManifest;
+
+export const objectStorage = {
+  type: "object-storage",
+  label: "S3 object storage",
+  category: "storage",
+  icon: "bucket",
+  defaultId: "files",
+  technology: "S3 API · SeaweedFS locally",
+  description: "Durable storage for files and blobs, addressed by bucket and key.",
+  serves: ["s3"],
+  calls: [],
+  config: z.object({
+    accessKey: z.string().min(3).default("covise").meta({ title: "Access key", group: "advanced" }),
+    secretKey: z.string().min(8).default("covise-dev-secret").meta({ title: "Secret key", group: "advanced" }),
+    memoryMb: memoryMb(256, 128),
+  }),
+  learn: {
+    summary:
+      "Object storage holds large immutable blobs cheaply and durably. Keep files here and store only their keys in your database.",
+    useWhen: ["User uploads, images, videos, exports, backups", "Data lake files"],
+    avoidWhen: ["Small records you query or update often: use a database"],
+    pitfalls: [
+      "Proxying large uploads through your API ties up workers: hand out presigned URLs instead",
+      "Listing large buckets is slow: design keys so you never need to list",
+    ],
+    scaling: "Effectively unlimited. Amazon S3 handles thousands of requests per second per key prefix.",
+  },
+} satisfies BlockManifest;
+
+export const externalApi = {
+  type: "external-api",
+  label: "External API",
+  category: "external",
+  icon: "external",
+  defaultId: "external",
+  technology: "Any HTTPS API · mocked locally",
+  description: "A service you do not run: OpenAI, Stripe, a partner API. Runs as a local mock until you switch it to the real endpoint.",
+  serves: ["http"],
+  calls: [],
+  config: z.object({
+    mode: z
+      .enum(["mock", "real"])
+      .default("mock")
+      .meta({
+        title: "Mode",
+        description:
+          "mock: a local stand-in that answers like a JSON API (and like OpenAI chat completions), so the system runs offline and for free. real: call the provider itself, at the base URL you set.",
+      }),
+    baseUrl: z
+      .string()
+      .regex(/^https?:\/\/[^\s/$.?#][^\s]*$/, "Must be an http(s) URL")
+      .default("https://api.example.com")
+      .meta({ title: "Base URL", description: "Used in real mode, for example https://api.openai.com/v1." }),
+    apiKeyEnv: z
+      .string()
+      .regex(/^[A-Z][A-Z0-9_]*$/, "Use an environment variable name like OPENAI_API_KEY")
+      .default("EXTERNAL_API_KEY")
+      .meta({
+        title: "API key variable",
+        description:
+          "Name of the environment variable holding the key. Put KEY=value in a .env file next to system.yaml (already git-ignored). The key itself is never written into system.yaml or the generated files.",
+      }),
+    authScheme: z
+      .enum(["bearer", "header", "none"])
+      .default("bearer")
+      .meta({ title: "Authentication", description: "bearer: Authorization: Bearer <key>. header: the key in a custom header." }),
+    authHeader: z
+      .string()
+      .regex(/^[A-Za-z0-9-]+$/, "Letters, digits and '-' only")
+      .default("X-API-Key")
+      .meta({ title: "Header name", description: "Used when authentication is header.", group: "advanced" }),
+    mockLatencyMs: z
+      .number()
+      .int()
+      .min(0)
+      .max(30_000)
+      .default(300)
+      .meta({ title: "Mock latency (ms)", description: "Typical response time of the mock, varied by ±50%. Real AI APIs take seconds.", group: "mock" }),
+    mockFailurePercent: z
+      .number()
+      .int()
+      .min(0)
+      .max(100)
+      .default(0)
+      .meta({ title: "Mock failure rate (%)", description: "Share of calls the mock answers with 503. Raise it to see how your system copes with a flaky provider.", group: "mock" }),
+    mockRateLimitRps: z
+      .number()
+      .int()
+      .min(0)
+      .max(10_000)
+      .default(0)
+      .meta({ title: "Mock rate limit (req/s)", description: "Above this the mock answers 429 Too Many Requests, like real providers do. 0 means no limit.", group: "mock" }),
+  }),
+  learn: {
+    summary:
+      "Every third-party call is a dependency you cannot fix, scale or restart. Its latency becomes your latency and its outages become your outages, unless you design for them.",
+    useWhen: ["The capability is not your product: payments, email, AI models, maps", "Building it yourself would cost more than the vendor and the risk"],
+    avoidWhen: ["It sits on your hottest path and a few hundred milliseconds matter: cache results or move the call to a worker"],
+    pitfalls: [
+      "No timeout: one slow provider ties up every request handler until your whole service stalls",
+      "Retrying non-idempotent calls (charges, emails) can do them twice: send an idempotency key if the provider supports one",
+      "Passing their errors straight through: turn 429 into 503 with Retry-After and timeouts into 504, so your clients can react",
+      "Calling them inside a user request when the user does not need the answer right away: queue it",
+      "Committing the API key: keep it in .env or a secret manager",
+    ],
+    scaling:
+      "You do not scale it; you protect yourself from it. Limit concurrency and rate to stay under your quota, cache answers, and add a circuit breaker so a dead provider fails fast instead of piling up waiting requests.",
+  },
+} satisfies BlockManifest;
+
+export const nextjsApp = {
+  type: "nextjs",
+  label: "Next.js web app",
+  category: "frontend",
+  icon: "web",
+  defaultId: "web",
+  technology: "TypeScript · Next.js 16 · React 19",
+  description:
+    "The website your users open. Pages render on the server, which calls your services over the internal network; the browser only ever talks to the gateway.",
+  serves: ["http"],
+  calls: ["http"],
+  config: z.object({
+    replicas: replicas(2),
+    memoryMb: memoryMb(256, 128),
+  }),
+  learn: {
+    summary:
+      "A server-rendered frontend fetches data next to your services and sends finished HTML, so users see content without waiting for a second round trip. Mutations go through Server Actions: a form posts to the web app, which calls your API on the server, so the API never has to be public.",
+    useWhen: [
+      "People use the system through a browser",
+      "Pages need data from your services and should load fast and be indexable",
+      "You want the browser to reach one origin (the gateway), with no CORS to configure",
+    ],
+    avoidWhen: ["Only other programs call your system: an API alone is enough", "The UI is a static page with no data: serve files from the gateway or a CDN"],
+    pitfalls: [
+      "Calling the API from the browser when a server component or Server Action would do: it exposes the API and adds a round trip",
+      "Fetching during next build: the API is not running then. Pages that load data must render on request",
+      "Forms that send a new request per click: a double-click creates two records unless the request carries an idempotency key",
+      "Holding per-user state in server memory: replicas do not share it. Keep it in cookies or a store",
+    ],
+    scaling:
+      "Server rendering costs CPU per request; add replicas behind the gateway. Cache pages or data that many users share, and keep each page's API calls few and parallel: the page is as slow as its slowest call.",
+  },
+} satisfies BlockManifest;
+
+export const sagaOrchestrator = {
+  type: "saga",
+  label: "Saga orchestrator",
+  category: "compute",
+  icon: "saga",
+  defaultId: "saga",
+  technology: "Python · FastAPI · Postgres state",
+  description:
+    "Runs a business transaction that spans several services as steps, each with an undo. If a step fails for good, the completed steps are undone in reverse. Steps are defined in app/sagas.py; the engine is generated.",
+  serves: ["http"],
+  calls: ["http", "sql"],
+  config: z.object({
+    replicas: replicas(2),
+    maxAttempts: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .default(4)
+      .meta({
+        title: "Attempts per step",
+        description: "Tries for a step that fails in a way worth retrying (timeout, 5xx, 429, busy). After the last one the saga compensates. A refusal (other 4xx) compensates at once.",
+      }),
+    stepTimeoutSeconds: z
+      .number()
+      .int()
+      .min(1)
+      .max(600)
+      .default(30)
+      .meta({
+        title: "Step timeout (s)",
+        description:
+          "Longest a step may run. A replica that dies mid-step holds the saga this long plus 15 s, then another replica runs the step again with the same idempotency key.",
+        group: "advanced",
+      }),
+    concurrency: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .default(8)
+      .meta({ title: "Sagas in flight per replica", description: "Steps one replica runs at the same time.", group: "resources" }),
+    memoryMb: memoryMb(256),
+    logLevel: logLevel(),
+    pythonVersion: pythonVersion(),
+  }),
+  learn: {
+    summary:
+      "A database transaction cannot span services. A saga replaces it with a sequence of local steps, each committed on its own, and a compensating step for each that can undo it. The orchestrator keeps the saga's state in its own database, so a crash anywhere resumes instead of leaving the work half done.",
+    useWhen: [
+      "One business action changes data owned by several services (order, payment, stock)",
+      "Each step can be undone by a business action: cancel, refund, release",
+      "The caller can wait for the outcome asynchronously (202, then poll or get notified)",
+    ],
+    avoidWhen: [
+      "All the data lives in one database: use one transaction",
+      "A step cannot be undone and cannot be put last: a saga cannot take back an email already sent",
+    ],
+    pitfalls: [
+      "Steps that are not idempotent: after a crash or timeout the step runs again. Participants must honour the Idempotency-Key the saga sends",
+      "Undo is not rollback: between a step and its compensation other requests can see the intermediate state, and events already published stay published: undoing a create publishes item.deleted after item.created",
+      "Putting an irreversible step (charging a card at a provider, sending email) anywhere but last",
+      "Starting a saga from a service's request handler after its own commit is a dual write: if the service dies in between, the saga never starts. Start it first and pass it everything, or start it from an outbox message",
+      "Compensations that fail: retry them, and when they keep failing alert a person. The saga then stops in failed",
+    ],
+    scaling:
+      "Replicas share the sagas through the database: each claims one with a lease (FOR UPDATE SKIP LOCKED), so adding replicas adds throughput. The orchestrator's database writes a few rows per step; the participants usually set the limit.",
+  },
+} satisfies BlockManifest;
+
+export const readModel = {
+  type: "read-model",
+  label: "Read model (CQRS)",
+  category: "compute",
+  icon: "read-model",
+  defaultId: "catalog",
+  technology: "Python · FastAPI · Kafka consumer · Postgres",
+  description:
+    "The query side of CQRS: builds its own tables from the events on a Kafka topic and serves reads from them. Each event is applied exactly once, and the tables can be rebuilt from the topic. Projections live in app/projection.py; the consumer is generated.",
+  serves: ["http"],
+  calls: ["sql", "kafka"],
+  config: z.object({
+    replicas: replicas(2),
+    memoryMb: memoryMb(256),
+    logLevel: logLevel(),
+    pythonVersion: pythonVersion(),
+  }),
+  learn: {
+    summary:
+      "CQRS splits writes (commands) from reads (queries). The write side keeps its own model and publishes an event for every change; a read model applies those events to tables shaped for the questions readers ask. Reads never touch the write database, and each side scales and changes on its own.",
+    useWhen: [
+      "Reads need a shape the write model makes slow: joins across services, counts, search, dashboards",
+      "Reads far outnumber writes and must scale on their own",
+      "You want to add a new view of past data later: rebuild it from the event log",
+    ],
+    avoidWhen: [
+      "One service and one database answer every query fast enough: a second model is pure cost",
+      "Readers must see their own write immediately and cannot wait or poll",
+    ],
+    pitfalls: [
+      "Eventual consistency: a read just after a write can miss it. Show the read model's lag, or poll until it catches up",
+      "Events published with a dual write can be lost, and the read model then disagrees with the writer for good. Publish through the outbox",
+      "Applying an event twice corrupts counters and sums. The generated consumer stores the topic offset in the same transaction as your update, so each event counts once",
+      "A rebuild replays only what the topic still holds: events older than its retention are gone. Keep retention longer than the history the read model needs",
+      "An event that cannot be applied is retried until it can: the replica holding its partition stops applying events, and the lag grows until you fix the projection",
+    ],
+    scaling:
+      "Kafka splits the topic's partitions between replicas, so replicas beyond the partition count only serve queries. Reads scale with replicas and the read database; writes to it follow the event rate.",
+  },
+} satisfies BlockManifest;
+
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, redis, rabbitmq, kafka, objectStorage, externalApi];

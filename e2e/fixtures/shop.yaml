@@ -1,0 +1,149 @@
+# Sample system exercising every block type.
+version: 1
+name: covise-e2e
+description: Items API with cache, background work, event stream and file storage.
+nodes:
+  gateway:
+    type: nginx
+    config:
+      hostPort: 18080
+  # The website: server-rendered pages that call api on the internal network.
+  web:
+    type: nextjs
+    config:
+      replicas: 1
+  api:
+    type: fastapi-service
+    config:
+      replicas: 2
+      idempotencyKeys: true
+  worker:
+    type: worker
+  # Creates an item in api, calls llm, then flaky, which always fails: the item is deleted again.
+  checkout:
+    type: saga
+    config:
+      stepTimeoutSeconds: 5
+  # The query side: builds its own item tables from item-events and serves reads from them.
+  catalog:
+    type: read-model
+  db:
+    type: postgres
+  cache:
+    type: redis
+  mq:
+    type: rabbitmq
+    config:
+      managementUi: false
+  events:
+    type: kafka
+  files:
+    type: object-storage
+  # A third-party API, mocked locally.
+  llm:
+    type: external-api
+    config:
+      mockLatencyMs: 40
+  # A "real" third party. In the test it points at llm's mock under another path, so
+  # its calls only land on this block if tracing tags them by base URL, not by host.
+  partner:
+    type: external-api
+    config:
+      mode: real
+      baseUrl: http://llm:8000/partner
+      apiKeyEnv: COVISE_E2E_PARTNER_KEY
+  # A provider that always fails and allows one call per second: the scaffold must translate both.
+  flaky:
+    type: external-api
+    config:
+      mockLatencyMs: 0
+      mockFailurePercent: 100
+      mockRateLimitRps: 1
+edges:
+  - from: gateway
+    to: web
+  - from: gateway
+    to: api
+    config:
+      path: /api
+      stripPrefix: true
+  - from: web
+    to: api
+  - from: api
+    to: db
+  - from: api
+    to: cache
+  - from: api
+    to: mq
+    config:
+      queue: tasks
+      delivery: outbox
+  - from: worker
+    to: mq
+    config:
+      mode: consume
+      queue: tasks
+  - from: api
+    to: events
+    config:
+      topic: item-events
+      delivery: outbox
+  - from: worker
+    to: events
+    config:
+      mode: consume
+      topic: item-events
+  - from: api
+    to: files
+  - from: worker
+    to: db
+  - from: api
+    to: llm
+    config:
+      circuitBreaker: true
+      failureThreshold: 3
+      openSeconds: 5
+  - from: api
+    to: partner
+  - from: api
+    to: flaky
+  - from: gateway
+    to: checkout
+    config:
+      path: /checkout
+      stripPrefix: true
+  - from: checkout
+    to: db
+  - from: checkout
+    to: api
+  - from: checkout
+    to: llm
+  - from: checkout
+    to: flaky
+  - from: gateway
+    to: catalog
+    config:
+      path: /catalog
+      stripPrefix: true
+  - from: catalog
+    to: db
+  - from: catalog
+    to: events
+    config:
+      mode: consume
+      topic: item-events
+layout:
+  gateway: { x: -376, y: 248 }
+  web: { x: 0, y: 248 }
+  api: { x: 376, y: 248 }
+  db: { x: 776, y: 0 }
+  cache: { x: 776, y: 124 }
+  mq: { x: 776, y: 248 }
+  events: { x: 776, y: 372 }
+  files: { x: 776, y: 496 }
+  worker: { x: 1176, y: 248 }
+  checkout: { x: 0, y: 0 }
+  catalog: { x: 1176, y: 496 }
+  llm: { x: 376, y: 0 }
+  partner: { x: 376, y: 496 }
+  flaky: { x: 0, y: 496 }

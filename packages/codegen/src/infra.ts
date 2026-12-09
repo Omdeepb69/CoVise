@@ -1,0 +1,371 @@
+import { OTEL_COLLECTOR, OTLP_GRPC_PORT } from "./telemetry.js";
+import type { NormalizedNode, NormalizedSystem } from "@covise/core";
+import { S3_PORT, SERVICE_PORT } from "./connections.js";
+import { GENERATED_HEADER } from "./naming.js";
+import type { BlockOutput, ComposeService } from "./types.js";
+
+const labels = (node: NormalizedNode) => ({ "dev.covise.node": node.id, "dev.covise.type": node.type });
+const limit = (node: NormalizedNode) => ({ resources: { limits: { memory: `${Number(node.config.memoryMb)}m` } } });
+const c = <T>(node: NormalizedNode, key: string) => node.config[key] as T;
+
+export function postgresBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const user = c<string>(node, "user");
+  const db = c<string>(node, "database");
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: `postgres:${c<string>(node, "version")}-alpine`,
+        environment: { POSTGRES_USER: user, POSTGRES_PASSWORD: c<string>(node, "password"), POSTGRES_DB: db },
+        command: [
+          "postgres",
+          "-c",
+          `max_connections=${c<number>(node, "maxConnections")}`,
+          "-c",
+          `shared_buffers=${c<number>(node, "sharedBuffersMb")}MB`,
+          "-c",
+          "log_min_duration_statement=250",
+        ],
+        volumes: [`${node.id}-data:/var/lib/postgresql/data`],
+        healthcheck: { test: ["CMD-SHELL", `pg_isready -U ${user} -d ${db}`], interval: "5s", timeout: "5s", retries: 20, start_period: "10s" },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export function redisBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const persistence = c<string>(node, "persistence");
+  const command = [
+    "redis-server",
+    "--maxmemory",
+    `${c<number>(node, "maxMemoryMb")}mb`,
+    "--maxmemory-policy",
+    c<string>(node, "evictionPolicy"),
+    "--appendonly",
+    persistence === "aof" ? "yes" : "no",
+    "--save",
+    persistence === "rdb" ? "300 10" : "",
+  ];
+  const durable = persistence !== "none";
+  return {
+    volumes: durable ? [`${node.id}-data`] : [],
+    files: [],
+    services: {
+      [node.id]: {
+        image: "redis:7.4-alpine",
+        command,
+        volumes: durable ? [`${node.id}-data:/data`] : undefined,
+        healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: "5s", timeout: "3s", retries: 20 },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export function rabbitmqBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const ui = c<boolean>(node, "managementUi");
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: ui ? "rabbitmq:4.1-management-alpine" : "rabbitmq:4.1-alpine",
+        hostname: node.id,
+        environment: {
+          RABBITMQ_DEFAULT_USER: c<string>(node, "user"),
+          RABBITMQ_DEFAULT_PASS: c<string>(node, "password"),
+        },
+        ports: ui ? [`${c<number>(node, "managementHostPort")}:15672`] : undefined,
+        volumes: [`${node.id}-data:/var/lib/rabbitmq`],
+        healthcheck: { test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"], interval: "10s", timeout: "10s", retries: 18, start_period: "20s" },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export function kafkaBlock(system: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const memory = c<number>(node, "memoryMb");
+  const heap = Math.max(256, Math.floor(memory / 2));
+  const topics = new Map<string, number>();
+  for (const edge of system.edges) {
+    if (edge.to !== node.id || edge.protocol !== "kafka") continue;
+    topics.set(edge.config.topic, Math.max(topics.get(edge.config.topic) ?? 1, edge.config.partitions));
+    if (edge.config.mode === "consume") topics.set(`${edge.config.topic}.dlt`, Math.max(topics.get(`${edge.config.topic}.dlt`) ?? 1, 1));
+  }
+  const create = [...topics]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([topic, partitions]) =>
+        `/opt/kafka/bin/kafka-topics.sh --bootstrap-server ${node.id}:9092 --create --if-not-exists --topic ${topic} --partitions ${partitions} --replication-factor 1`,
+    );
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: "apache/kafka:3.9.1",
+        hostname: node.id,
+        environment: {
+          KAFKA_NODE_ID: "1",
+          KAFKA_PROCESS_ROLES: "broker,controller",
+          KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093",
+          KAFKA_ADVERTISED_LISTENERS: `PLAINTEXT://${node.id}:9092`,
+          KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER",
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+          KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093",
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1",
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1",
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1",
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0",
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false",
+          KAFKA_LOG_RETENTION_HOURS: String(c<number>(node, "retentionHours")),
+          KAFKA_LOG_DIRS: "/var/lib/kafka/data",
+          KAFKA_HEAP_OPTS: `-Xmx${heap}m -Xms${Math.floor(heap / 2)}m`,
+        },
+        volumes: [`${node.id}-data:/var/lib/kafka/data`],
+        healthcheck: {
+          test: ["CMD-SHELL", "nc -z localhost 9092 || exit 1"],
+          interval: "5s",
+          timeout: "5s",
+          retries: 30,
+          start_period: "15s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+      [`${node.id}-init`]: {
+        image: "apache/kafka:3.9.1",
+        entrypoint: ["/bin/sh", "-c"],
+        command: [create.length ? `set -e; ${create.join("; ")}` : "true"],
+        environment: { KAFKA_HEAP_OPTS: "-Xmx128m" },
+        depends_on: { [node.id]: { condition: "service_healthy" } },
+        restart: "no",
+        labels: { ...labels(node), "dev.covise.role": "init" },
+      },
+    },
+  };
+}
+
+export function objectStorageBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const config = {
+    identities: [
+      {
+        name: "app",
+        credentials: [{ accessKey: c<string>(node, "accessKey"), secretKey: c<string>(node, "secretKey") }],
+        actions: ["Admin", "Read", "Write", "List", "Tagging"],
+      },
+    ],
+  };
+  return {
+    volumes: [`${node.id}-data`],
+    files: [{ path: `infra/${node.id}/s3.json`, content: `${JSON.stringify(config, null, 2)}\n`, owner: "generated" }],
+    services: {
+      [node.id]: {
+        image: "chrislusf/seaweedfs:3.97",
+        command: ["server", "-dir=/data", "-s3", `-s3.port=${S3_PORT}`, "-s3.config=/etc/seaweedfs/s3.json", "-volume.max=0", "-master.volumeSizeLimitMB=256"],
+        volumes: [`${node.id}-data:/data`, `./infra/${node.id}/s3.json:/etc/seaweedfs/s3.json:ro`],
+        healthcheck: {
+          test: ["CMD-SHELL", `wget -q -O /dev/null http://127.0.0.1:${S3_PORT}/healthz || exit 1`],
+          interval: "5s",
+          timeout: "5s",
+          retries: 30,
+          start_period: "10s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export function nginxBlock(system: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const routes = system.edges
+    .filter((e) => e.from === node.id && e.protocol === "http")
+    .map((e) => (e.protocol === "http" ? { target: e.to, ...e.config } : null))
+    .filter((r): r is NonNullable<typeof r> => r !== null)
+    .sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path));
+  const upstreams = [...new Set(routes.map((r) => r.target))].sort();
+  const lb = c<string>(node, "loadBalancing");
+  const rate = c<boolean>(node, "rateLimitEnabled");
+  const cache = c<boolean>(node, "cacheEnabled");
+  const headers = c<boolean>(node, "securityHeaders");
+  const keepalive = c<number>(node, "keepaliveConnections");
+
+  const addHeaders = [
+    "add_header X-Request-ID $request_id always;",
+    "add_header X-Upstream $upstream_addr always;",
+    ...(headers
+      ? [
+          'add_header X-Content-Type-Options "nosniff" always;',
+          'add_header X-Frame-Options "DENY" always;',
+          'add_header Referrer-Policy "strict-origin-when-cross-origin" always;',
+        ]
+      : []),
+    ...(cache ? ["add_header X-Cache-Status $upstream_cache_status always;"] : []),
+  ];
+
+  const locations = routes.map((r) => {
+    const prefix = r.path.replace(/\/+$/, "");
+    const location = r.path === "/" ? "/" : `${prefix}/`;
+    // A web app under a prefix serves its home page at the bare prefix (Next.js basePath has no
+    // trailing slash). Without an exact match nginx would redirect /shop to /shop/ and Next.js
+    // straight back again.
+    const exact = r.path !== "/" && system.nodes.find((n) => n.id === r.target)?.manifest.category === "frontend";
+    const pass = r.stripPrefix && r.path !== "/" ? `http://up_${r.target}/` : `http://up_${r.target}`;
+    const seconds = Math.max(1, Math.ceil(r.timeoutMs / 1000));
+    const body = (loc: string) => `        location ${loc} {
+${rate ? `            limit_req zone=per_ip burst=${c<number>(node, "rateLimitBurst")} nodelay;\n` : ""}            proxy_pass ${pass};
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            # Host with its port, as the browser sent it. Next.js compares it with Origin to accept Server Actions.
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Request-ID $request_id;
+            proxy_hide_header X-Request-ID;
+            proxy_connect_timeout 2s;
+            proxy_send_timeout ${seconds}s;
+            proxy_read_timeout ${seconds}s;
+            # Retry another replica only when this one could not be reached: the request never
+            # ran, so retrying is safe. Not on 502/503/timeouts: those usually mean a dependency
+            # behind the service is failing, and retrying would multiply the load on it.
+            # nginx never retries POST/PATCH unless told to: repeating them can duplicate side effects.
+            proxy_next_upstream error;
+            proxy_next_upstream_tries ${r.retries + 1};
+${
+  cache
+    ? `            proxy_cache edge_cache;
+            proxy_cache_methods GET HEAD;
+            proxy_cache_valid 200 ${c<number>(node, "cacheTtlSeconds")}s;
+            proxy_cache_lock on;
+            proxy_cache_use_stale error timeout updating http_500 http_502 http_503;
+`
+    : ""
+}${addHeaders.map((h) => `            ${h}`).join("\n")}
+        }`;
+    return exact ? `${body(`= ${prefix}`)}\n\n${body(location)}` : body(location);
+  });
+
+  const conf = `# ${GENERATED_HEADER}
+load_module modules/ngx_otel_module.so;
+worker_processes auto;
+pid /tmp/nginx.pid;
+
+events {
+    worker_connections ${c<number>(node, "workerConnections")};
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    server_tokens off;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 65s;
+    client_max_body_size ${c<number>(node, "clientMaxBodyMb")}m;
+
+    log_format covise_json escape=json '{"time":"$time_iso8601","request_id":"$request_id",'
+        '"method":"$request_method","path":"$uri","status":$status,"bytes":$body_bytes_sent,'
+        '"duration_ms":$request_time,"upstream":"$upstream_addr","upstream_status":"$upstream_status",'
+        '"upstream_ms":"$upstream_response_time","cache":"$upstream_cache_status","client":"$remote_addr"}';
+    access_log /dev/stdout covise_json;
+    error_log /dev/stderr warn;
+
+    # Docker's embedded DNS. Re-resolving lets nginx see replicas that start or restart later.
+    resolver 127.0.0.11 valid=5s ipv6=off;
+
+    # Tracing: each request becomes the root span of its trace, and the W3C
+    # traceparent header carries it into the services behind the gateway.
+    otel_exporter {
+        endpoint ${OTEL_COLLECTOR}:${OTLP_GRPC_PORT};
+        interval 1s;
+    }
+    otel_service_name ${node.id};
+    otel_resource_attr covise.node ${node.id};
+    otel_trace on;
+    otel_trace_context propagate;
+    otel_span_attr covise.route $uri;
+${
+  c<boolean>(node, "gzip")
+    ? `
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 512;
+    gzip_proxied any;
+    gzip_types application/json application/javascript text/css text/plain text/xml application/xml image/svg+xml;
+`
+    : ""
+}${
+  rate
+    ? `
+    limit_req_zone $binary_remote_addr zone=per_ip:10m rate=${c<number>(node, "rateLimitRps")}r/s;
+    limit_req_status 429;
+`
+    : ""
+}${
+  cache
+    ? `
+    proxy_cache_path /var/cache/nginx/edge levels=1:2 keys_zone=edge_cache:10m max_size=256m inactive=10m use_temp_path=off;
+`
+    : ""
+}
+${upstreams
+  .map(
+    (u) => `    upstream up_${u} {
+${lb === "round_robin" ? "" : `        ${lb};\n`}        zone up_${u} 64k;
+        server ${u}:${SERVICE_PORT} resolve max_fails=3 fail_timeout=10s;
+        keepalive ${keepalive};
+    }
+`,
+  )
+  .join("\n")}
+    server {
+        listen 80;
+        # Redirects (such as /api to /api/) keep the host and port the browser used.
+        absolute_redirect off;
+
+        location = /nginx-health {
+            access_log off;
+            otel_trace off;
+            default_type text/plain;
+            return 200 "ok\\n";
+        }
+
+${locations.join("\n\n")}
+    }
+}
+`;
+
+  // nginx resolves the exporter host when it loads its config, so the collector must exist first.
+  const dependsOn: NonNullable<ComposeService["depends_on"]> = { [OTEL_COLLECTOR]: { condition: "service_started" } };
+  for (const u of upstreams) dependsOn[u] = { condition: "service_healthy" };
+
+  return {
+    files: [{ path: `infra/${node.id}/nginx.conf`, content: conf, owner: "generated" }],
+    services: {
+      [node.id]: {
+        image: "nginx:1.29-alpine-otel",
+        ports: [`${c<number>(node, "hostPort")}:80`],
+        volumes: [`./infra/${node.id}/nginx.conf:/etc/nginx/nginx.conf:ro`],
+        depends_on: Object.keys(dependsOn).length ? dependsOn : undefined,
+        healthcheck: { test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"], interval: "5s", timeout: "3s", retries: 10 },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}

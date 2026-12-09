@@ -1,0 +1,156 @@
+{
+  "name": "covise",
+  "displayName": "Covise: System Design Studio",
+  "description": "Draw your architecture, generate production-ready Python services and infrastructure, and learn system design as you build.",
+  "version": "0.1.0",
+  "publisher": "covise",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Visualization",
+    "Education",
+    "Other"
+  ],
+  "keywords": [
+    "system design",
+    "architecture",
+    "docker",
+    "fastapi",
+    "kafka",
+    "rabbitmq"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "workspaceContains:**/system.yaml"
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "covise.designer",
+        "displayName": "Covise Designer",
+        "selector": [
+          {
+            "filenamePattern": "system.yaml"
+          },
+          {
+            "filenamePattern": "*.system.yaml"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "covise.newSystem",
+        "title": "New System",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.openDesigner",
+        "title": "Open in Designer",
+        "category": "Covise",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "covise.generate",
+        "title": "Generate Code",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.run",
+        "title": "Run System",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.stop",
+        "title": "Stop System",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.setupMcp",
+        "title": "Connect an AI Agent (MCP)",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.benchmark",
+        "title": "Benchmark the Running System",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.loadTest",
+        "title": "Send Load to the Running System",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.stopLoad",
+        "title": "Stop the Load",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.estimateCapacity",
+        "title": "Predict the Capacity from the Design",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.startChallenge",
+        "title": "Start a Challenge",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.gradeChallenge",
+        "title": "Grade a Challenge",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.challengeHint",
+        "title": "Show a Challenge Hint",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.injectFault",
+        "title": "Inject a Fault (Chaos Test)",
+        "category": "Covise"
+      },
+      {
+        "command": "covise.clearFaults",
+        "title": "Clear Injected Faults",
+        "category": "Covise"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "covise.openDesigner",
+          "when": "resourceFilename =~ /(^|\\.)system\\.yaml$/ && activeCustomEditorId != covise.designer",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "covise.openDesigner",
+          "when": "resourceFilename =~ /(^|\\.)system\\.yaml$/"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o ../../covise.vsix"
+  },
+  "dependencies": {
+    "@covise/blocks": "*",
+    "@covise/codegen": "*",
+    "@covise/core": "*",
+    "@covise/live": "^0.1.0",
+    "@covise/analysis": "*",
+    "@covise/load": "*",
+    "@covise/chaos": "*"
+  },
+  "devDependencies": {
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^4.1.1"
+  }
+}

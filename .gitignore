@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.vsix
+.e2e/
+
+# Per-machine state Covise writes next to a design
+.covise/live.json
+.covise/chaos.json
+.covise/chaos.json.*
+.covise/benchmarks/
+.covise/challenges/
+.env
+__pycache__/
+.venv/

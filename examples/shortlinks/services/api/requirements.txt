@@ -1,0 +1,2 @@
+# Your own Python dependencies for this service, one per line.
+# Covise manages the ones it needs in gen/requirements.txt.

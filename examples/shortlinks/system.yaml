@@ -1,0 +1,48 @@
+# Shortlinks: the Covise tutorial project. See docs/tutorial.md.
+version: 1
+name: shortlinks
+description: Short links with click counting. Redirects are served from a cache; clicks are counted in the background.
+nodes:
+  gateway:
+    type: nginx
+    config:
+      hostPort: 8080
+  api:
+    type: fastapi-service
+    config:
+      replicas: 2
+  db:
+    type: postgres
+  cache:
+    type: redis
+  mq:
+    type: rabbitmq
+    config:
+      managementHostPort: 15673
+  worker:
+    type: worker
+edges:
+  - from: gateway
+    to: api
+  - from: api
+    to: db
+  - from: api
+    to: cache
+  - from: api
+    to: mq
+    config:
+      queue: clicks
+  - from: worker
+    to: mq
+    config:
+      mode: consume
+      queue: clicks
+  - from: worker
+    to: db
+layout:
+  gateway: { x: 0, y: 200 }
+  api: { x: 360, y: 200 }
+  cache: { x: 740, y: 40 }
+  db: { x: 740, y: 200 }
+  mq: { x: 740, y: 360 }
+  worker: { x: 1120, y: 360 }

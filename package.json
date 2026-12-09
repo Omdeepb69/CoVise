@@ -1,0 +1,32 @@
+{
+  "name": "covise-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "build": "npm run build -w @covise/webview && npm run build -w covise",
+    "e2e": "tsx e2e/run.ts",
+    "e2e:tutorial": "tsx e2e/tutorial.ts",
+    "dev:webview": "npm run dev -w @covise/webview",
+    "test:ui": "node e2e/ui/run.mjs",
+    "test:vscode": "npm run build && cd packages/extension && node test/run.mjs",
+    "package": "npm run build -w @covise/webview && npm run package -w covise",
+    "e2e:mcp": "npm run build -w @covise/mcp && tsx e2e/mcp.ts",
+    "e2e:load": "npm run build -w @covise/mcp && tsx e2e/load.ts",
+    "e2e:chaos": "npm run build -w @covise/mcp && tsx e2e/chaos.ts",
+    "e2e:challenges": "npm run build -w @covise/mcp && tsx e2e/challenges.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "axe-core": "^4.14.1",
+    "esbuild": "^0.28.2",
+    "puppeteer-core": "^26.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}
