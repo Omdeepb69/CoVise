@@ -125,7 +125,7 @@ export function activate(context: vscode.ExtensionContext): CoviseApi {
     vscode.commands.registerCommand("covise.generate", async () => {
       const document = await currentDocument();
       if (!document) return;
-      const ok = await designer.generate(document, silentPost);
+      const ok = await designer.generate(document, silentPost, false, true);
       if (ok) void vscode.window.setStatusBarMessage("$(check) Covise: generated", 4000);
     }),
     vscode.commands.registerCommand("covise.run", async () => {

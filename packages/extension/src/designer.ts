@@ -136,7 +136,7 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
         await this.applyOps(document, message.ops, post, sendDocument);
         break;
       case "generate":
-        await this.generate(document, post, message.force);
+        await this.generate(document, post, message.force, true);
         break;
       case "run": {
         const generated = await this.generate(document, post, false);
@@ -188,7 +188,8 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
     }
   }
 
-  async generate(document: vscode.TextDocument, post: (m: HostMessage) => void, force = false): Promise<boolean> {
+  /** offerApply: after a plain Generate (not Run), offer to apply the changes to a running system. */
+  async generate(document: vscode.TextDocument, post: (m: HostMessage) => void, force = false, offerApply = false): Promise<boolean> {
     const summary = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: "Covise: generating" },
       () => generateProject(document, this.output, force),
@@ -203,7 +204,19 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
         "Overwrite",
       );
       if (choice === "Show files") this.output.show();
-      if (choice === "Overwrite") return this.generate(document, post, true);
+      if (choice === "Overwrite") return this.generate(document, post, true, offerApply);
+    }
+    // A running system keeps running the previous version until compose recreates what changed.
+    const root = projectRoot(document).fsPath;
+    if (offerApply && summary.written + summary.created + summary.removed > 0 && this.runner.state(root) === "running") {
+      void vscode.window
+        .showInformationMessage(
+          "The system is still running the previous version. Apply the changes? Only the containers whose code or settings changed are rebuilt and restarted.",
+          "Apply now",
+        )
+        .then(async (choice) => {
+          if (choice) await this.live.run(root, document.getText());
+        });
     }
     return true;
   }

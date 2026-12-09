@@ -293,7 +293,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
     {
       title: "Run the system",
       description:
-        "Build and start the generated system in Docker and receive its telemetry. Returns once healthy or after wait_seconds (then poll status). If it already runs, attaches to it.",
+        "Build and start the generated system in Docker and receive its telemetry. Returns once healthy or after wait_seconds (then poll status). If it already runs, applies what changed since (after generate): only containers whose code or settings changed are rebuilt and restarted.",
       inputSchema: { wait_seconds: z.number().int().min(0).max(600).optional().describe("Default 45") },
     },
     ({ wait_seconds }) => guard(async () => ok(await runtime.run((wait_seconds ?? (options.runWaitMs ?? 45_000) / 1000) * 1000))),

@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseSystem, type SystemModel } from "@covise/core";
 import { registry } from "@covise/blocks";
+import { parse as parseYaml } from "yaml";
 import { generate, writeFiles } from "../src/index.js";
 
 async function fixture(): Promise<SystemModel> {
@@ -28,6 +29,23 @@ describe("generate", () => {
     const b = generate(m, registry);
     expect(a.ok).toBe(true);
     expect(a.files).toEqual(b.files);
+  });
+
+  it("recreates a container when a file it mounts changes: the file's fingerprint is in its labels", async () => {
+    const labels = (m: SystemModel) => {
+      const compose = parseYaml(generate(m, registry).files.find((f) => f.path === "docker-compose.yml")!.content);
+      return (name: string) => compose.services[name].labels as Record<string, string>;
+    };
+    const m = await fixture();
+    const before = labels(m);
+    expect(before("gateway")["dev.covise.config"]).toMatch(/^[0-9a-f]{14}$/);
+    expect(before("otel-collector")["dev.covise.config"]).toMatch(/^[0-9a-f]{14}$/);
+    expect(before("api")["dev.covise.config"]).toBeUndefined();
+    // The rate limit lives in nginx.conf: changing it changes the gateway's definition, and only its.
+    m.nodes.gateway!.config = { ...m.nodes.gateway!.config, rateLimitRps: 2000 };
+    const after = labels(m);
+    expect(after("gateway")["dev.covise.config"]).not.toBe(before("gateway")["dev.covise.config"]);
+    expect(after("otel-collector")["dev.covise.config"]).toBe(before("otel-collector")["dev.covise.config"]);
   });
 
   it("refuses to generate when the design has errors", () => {
@@ -221,6 +239,17 @@ describe("writeFiles", () => {
     expect(await readFile(routes, "utf8")).toBe("# mine\n");
     expect(second.written).toEqual([]);
     expect(second.conflicts).toEqual([]);
+  });
+
+  it("never starts a second migration history next to existing migrations, even without the manifest", async () => {
+    const files = generate(await fixture(), registry).files;
+    // A project copied without .covise/: its own first migration, under another name.
+    const versions = join(dir, "services/api/migrations/versions");
+    await mkdir(versions, { recursive: true });
+    await writeFile(join(versions, "0001_create_links.py"), 'revision = "0001"\n');
+    const report = await writeFiles(dir, files);
+    expect(report.declined).toContain("services/api/migrations/versions/0001_create_items.py");
+    expect(existsSync(join(versions, "0001_create_items.py"))).toBe(false);
   });
 
   it("does not bring back a user file the user deleted, unless its whole folder is gone", async () => {

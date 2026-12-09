@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "docker-compose.yml": "234f2b923b0b0da09b51d981184899283fb27a6de7ca91bb07a9e213498abffe",
+    "docker-compose.yml": "7a1a14855a88e19e92c784f8e8edde0f5402b522e28a3bd918ba375a9c9e67a1",
     "infra/gateway/nginx.conf": "0150628ae64dd27764ae97b245e768010d02cec40966c4b1a4989aedd1a7b979",
     "infra/otel-collector/config.yaml": "da6f668d22eba56c589f50f33c713306047e6830d97cba6f80a352c64d6cbfdd",
     "services/api/.dockerignore": "4c22d5b85b91ed5673193ff75f246571f8f629c54e1597609feb0c0a41d395c2",

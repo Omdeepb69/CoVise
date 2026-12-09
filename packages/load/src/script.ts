@@ -40,6 +40,9 @@ export function k6Script(scenario: Scenario, plan: StepPlan): string {
   });
   const options = {
     discardResponseBodies: true,
+    // Never follow a redirect: it may point at another host, and load stays on this system.
+    // The redirect itself is the answer measured (a 3xx counts as a success).
+    maxRedirects: 0,
     // With a service as the target, spread over its replicas the way Docker's DNS lists them.
     dns: { ttl: "0", select: "roundRobin" },
     summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "p(99)"],

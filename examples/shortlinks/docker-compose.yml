@@ -151,6 +151,7 @@ services:
     labels:
       dev.covise.node: gateway
       dev.covise.type: nginx
+      dev.covise.config: 185ff28ebb062b
     deploy:
       resources:
         limits:
@@ -204,6 +205,7 @@ services:
     restart: unless-stopped
     labels:
       dev.covise.role: telemetry
+      dev.covise.config: 04d16cc387c29c
     deploy:
       resources:
         limits:

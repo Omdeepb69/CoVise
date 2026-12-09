@@ -82,6 +82,8 @@ requests:
     expect(options.scenarios.warmup).toMatchObject({ executor: "constant-arrival-rate", rate: 200, duration: "5s", startTime: "0s" });
     expect(options.scenarios.measure).toMatchObject({ executor: "constant-arrival-rate", rate: 200, duration: "10s", startTime: "5s", maxVUs: 150 });
     expect(Object.keys(options.thresholds)).toContain("http_req_duration{scenario:measure}");
+    // A redirect may point at another host: it is measured, never followed.
+    expect(options.maxRedirects).toBe(0);
     expect(script).toContain('"body":"{\\"name\\":\\"x\\"}"');
     expect(script).toContain('"Content-Type":"application/json"');
     expect(script).toContain('const BASE = "http://api:8000"');

@@ -8,6 +8,35 @@ import { nextjsBlock } from "./web/nextjs.js";
 import { collectorBlock, OTEL_COLLECTOR } from "./telemetry.js";
 import type { BlockOutput, ComposeService, GeneratedFile } from "./types.js";
 
+/**
+ * A container reads some generated files through a bind mount (nginx.conf, the collector's config).
+ * Compose recreates a running container only when its definition changes, not when a mounted file
+ * does: without this, a changed gateway setting would not take effect until the system was stopped.
+ * A label with the files' fingerprint makes their change a change of the definition.
+ */
+function fingerprintMounts(services: Record<string, ComposeService>, files: GeneratedFile[]): void {
+  for (const service of Object.values(services)) {
+    const hosts = (service.volumes ?? []).filter((v) => v.startsWith("./")).map((v) => v.slice(2).split(":")[0]!);
+    const mounted = files.filter((f) => hosts.some((h) => f.path === h || f.path.startsWith(`${h}/`))).sort((a, b) => a.path.localeCompare(b.path));
+    if (!mounted.length) continue;
+    service.labels = { ...service.labels, "dev.covise.config": fingerprint(mounted.map((f) => `${f.path}\0${f.content}`).join("\0")) };
+  }
+}
+
+/** A short content fingerprint (cyrb53). Runs in the browser too, so no node:crypto. */
+function fingerprint(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+}
+
 type BlockGenerator = (system: NormalizedSystem, node: NormalizedNode) => BlockOutput;
 
 export const GENERATORS: Record<string, BlockGenerator> = {
@@ -92,6 +121,8 @@ export function generate(model: SystemModel, registry: BlockRegistry): GenerateR
   const collector = collectorBlock(system);
   Object.assign(services, collector.services);
   files.push(...collector.files);
+
+  fingerprintMounts(services, files);
 
   const compose = prune({
     name: system.name,

@@ -68,6 +68,21 @@ export class Runtime {
     };
   }
 
+  private async apply(): Promise<{ phase: RunPhase; message: string }> {
+    const session = await this.ensureSession();
+    this.output = [];
+    this.log(`docker compose up in ${this.root} (applying changes to the running system)`);
+    const result = await compose(this.root, ["up", "-d", "--build", "--wait", "--remove-orphans"], {
+      env: session.env(),
+      onOutput: (chunk) => this.record(chunk),
+    });
+    if (result.code !== 0) {
+      this.failure = "Applying the changes failed: the system did not become healthy. output holds the end of docker compose's output.";
+      return { phase: "failed", message: this.failure };
+    }
+    return { phase: "running", message: "Already running: applied the changes. Only containers whose code or settings changed were rebuilt and restarted." };
+  }
+
   /** A session listening where the collector already sends, if a previous owner left that behind. */
   private async ensureSession(): Promise<LiveSession> {
     if (this.session) return this.session;
@@ -94,7 +109,9 @@ export class Runtime {
         return { phase: "running", message: `Already running, watched by ${owner.by === "vscode" ? "VS Code" : "another Covise MCP server"}. The live tools read its data.` };
       }
       await this.attach();
-      return { phase: "running", message: "Already running. This server now receives its telemetry." };
+      // Apply what changed since it started: compose recreates only the containers whose definition
+      // changed (generated code, settings, a mounted config's fingerprint), the rest keep running.
+      return this.apply();
     }
     if (!existsSync(join(this.root, "docker-compose.yml"))) throw new ToolError("Generate the system first (the generate tool).");
     const missing = missingSecrets(this.root);

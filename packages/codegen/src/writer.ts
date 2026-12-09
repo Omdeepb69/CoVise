@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { GeneratedFile } from "./types.js";
@@ -58,6 +58,9 @@ async function put(path: string, content: string): Promise<void> {
   await writeFile(path, content, "utf8");
 }
 
+const isMigration = (path: string) => /(^|\/)migrations\/versions\/[^/]+\.py$/.test(path);
+const hasMigrations = (dir: string) => existsSync(dir) && readdirSync(dir).some((f) => f.endsWith(".py") && f !== "__init__.py");
+
 export async function writeFiles(root: string, files: GeneratedFile[], options: { force?: boolean } = {}): Promise<WriteReport> {
   const manifest = await readManifest(root);
   const next: Manifest = { version: 1, files: {} };
@@ -75,6 +78,13 @@ export async function writeFiles(root: string, files: GeneratedFile[], options: 
       scaffolded.add(file.path);
       if (current === undefined) {
         if (scaffoldedBefore.has(file.path) && existsSync(dirname(full))) {
+          report.declined.push(file.path);
+          continue;
+        }
+        // A first migration only starts an empty history: next to existing migrations it would be a
+        // second root revision, and Alembic would refuse to upgrade. This holds without the manifest
+        // too (a copied project, a deleted .covise/).
+        if (isMigration(file.path) && hasMigrations(dirname(full))) {
           report.declined.push(file.path);
           continue;
         }
