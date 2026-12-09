@@ -22,7 +22,7 @@ export interface CodeFinding {
   at?: { file: string; line: number; function?: string };
 }
 
-const CODE_PROTOCOLS = new Set(["http", "sql", "redis", "s3"]);
+const CODE_PROTOCOLS = new Set(["http", "sql", "redis", "s3", "mongo"]);
 const ALWAYS_SERVED = [
   { method: "GET", path: "/healthz" },
   { method: "GET", path: "/readyz" },
@@ -44,7 +44,7 @@ export function lookup(symbols: PySymbol[], name: string): PySymbol | undefined 
 
 /** A name only the generator provides, so using one that is gone breaks the code. */
 function generatedName(name: string): string | undefined {
-  let m = /^gen\.deps\.([A-Z]\w*(?:Client|Session|Redis|Bucket))(?:\.|$)/.exec(name);
+  let m = /^gen\.deps\.([A-Z]\w*(?:Client|Session|Redis|Bucket|Db))(?:\.|$)/.exec(name);
   if (m) return m[1];
   m = /^gen\.messaging\.((?:publish|send)_\w+)(?:\.|$)/.exec(name);
   if (m) return m[1];

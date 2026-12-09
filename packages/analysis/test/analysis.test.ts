@@ -322,3 +322,41 @@ describe("code lenses", () => {
     expect(lensLine(lines, "gone", 3)).toBeUndefined();
   });
 });
+
+describe("MongoDB connections in code", () => {
+  it("reports api → docs while no code uses DocsDb, and not once a route does", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "covise-analysis-mongo-"));
+    try {
+      const parsed = parseSystem(`version: 1
+name: docs
+nodes:
+  api: { type: fastapi-service }
+  docs: { type: mongodb }
+edges:
+  - { from: api, to: docs }
+layout: {}
+`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const mongo = normalize(parsed.model, registry);
+      await writeFiles(dir, generate(parsed.model, registry).files);
+      const findings = async () => summary((await analyzeProject(dir, mongo)).findings).filter((s) => s.includes("api->docs"));
+      expect(await findings()).toEqual(["warning code-unused-connection api api->docs"]);
+      const routes = join(dir, "services/api/app/routes.py");
+      writeFileSync(
+        routes,
+        `${readFileSync(routes, "utf8")}
+
+from gen.deps import DocsDb  # noqa: E402
+
+
+@router.get("/notes/count")
+async def count_notes(docs: DocsDb) -> int:
+    return await docs["notes"].count_documents({})
+`,
+      );
+      expect(await findings()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
