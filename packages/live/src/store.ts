@@ -79,7 +79,7 @@ interface HealthPoint {
 }
 
 const nodeKey = (node: string) => `n:${node}`;
-const ROUTED = new Set(["fastapi-service", "saga", "read-model"]);
+const ROUTED = new Set(["fastapi-service", "websocket-service", "saga", "read-model"]);
 /** Per HTTP route: r:<node>\u0000<METHOD /route/{param}>. */
 const routeKey = (node: string, route: string) => `r:${node}\u0000${route}`;
 const KEPT_METRICS = new Set([
@@ -792,7 +792,7 @@ export class LiveStore {
           if (!inboundAcc.count) inboundAcc = undefined;
         }
       }
-      const serves = external || node.type === "fastapi-service" || node.type === "worker" || node.type === "nginx";
+      const serves = external || node.type === "fastapi-service" || node.type === "websocket-service" || node.type === "worker" || node.type === "nginx";
       const inbound = serves ? (inboundAcc ? stats(inboundAcc, windowSec) : { ...EMPTY_STATS }) : undefined;
       const unmanaged = external && node.config.mode === "real";
       nodes[node.id] = {

@@ -131,6 +131,8 @@ async def chat(websocket: WebSocket, room: str) -> None:
   check("connects and messages show on gateway → realtime", traffic(live, "gateway", "realtime") > 0, JSON.stringify(live.connections));
   check("publishes show on realtime → cache", traffic(live, "realtime", "cache") > 0, JSON.stringify(live.connections));
 
+  // Hold the sockets a while, so a span covering a whole socket would stand out.
+  await wait(4000);
   a.ws.close();
   b.ws.close();
   for (let i = 0; i < 15 && openSockets(live) !== 0; i++) {
@@ -138,6 +140,10 @@ async def chat(websocket: WebSocket, room: str) -> None:
     live = await metrics();
   }
   check("closing both brings the count back to 0", openSockets(live) === 0, String(openSockets(live)));
+  // FastAPI's own span for a socket would last as long as the socket (5s+ here) and swamp latency.
+  type Node = { id: string; inbound?: { count: number; p99_ms: number } };
+  const inbound = ((await metrics()) as { nodes?: Node[] }).nodes?.find((n) => n.id === "realtime")?.inbound;
+  check("no span covers a whole socket: realtime's inbound p99 stays under 1s", !!inbound && inbound.p99_ms < 1000, JSON.stringify(inbound));
 
   // Shutdown: an open socket is closed promptly, and stop does not wait out the grace period.
   const c = await enter("lobby");

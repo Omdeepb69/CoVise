@@ -11,7 +11,7 @@ import { useLive } from "../live/liveStore";
 import { isLive } from "../live/summary";
 
 /** Blocks whose service has code the person writes; the rest open their generated configuration. */
-const CODE_BLOCKS = ["fastapi-service", "worker", "nextjs", "saga", "read-model"];
+const CODE_BLOCKS = ["fastapi-service", "websocket-service", "worker", "nextjs", "saga", "read-model"];
 
 export function Inspector() {
   const selection = useStore((s) => s.selection);
