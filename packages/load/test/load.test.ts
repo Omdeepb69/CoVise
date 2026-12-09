@@ -6,7 +6,7 @@ import { normalize, parseSystem, type NormalizedSystem } from "@covise/core";
 import { registry } from "@covise/blocks";
 import { generate, pythonSymbols, writeFiles, type PyService } from "@covise/codegen";
 import { analyzeProject, type Facts } from "@covise/analysis";
-import { benchmark, deriveScenario, designHash, formatReport, growing, judge, k6Script, parseScenarioFile, parseStats, parseSummary, previousBenchmark, rateLimitHint, ScenarioError, type LoadReport, type StepResult } from "../src/index.js";
+import { averageResources, benchmark, deriveScenario, designHash, formatReport, growing, judge, k6Script, parseScenarioFile, parseStats, parseSummary, previousBenchmark, rateLimitHint, ScenarioError, type LoadReport, type StepResult } from "../src/index.js";
 
 const FIXTURE = join(import.meta.dirname, "../../../e2e/fixtures/shop.yaml");
 let root: string;
@@ -173,10 +173,16 @@ describe("runner helpers", () => {
     ].join("\n");
     const ids = new Map([["aaa111fff", "api"], ["bbb222fff", "api"], ["ccc333fff", "db"], ["ddd444fff", "load generator"]]);
     expect(parseStats(lines, ids)).toEqual({
-      api: { cpu: 184, memoryMb: 231, containers: 2 },
-      db: { cpu: 3, memoryMb: 1536, containers: 1 },
+      api: { cpu: 183.6, memoryMb: 231, containers: 2 },
+      db: { cpu: 3.2, memoryMb: 1536, containers: 1 },
       "load generator": { cpu: 150, memoryMb: 300, containers: 1 },
     });
+  });
+
+  it("takes the median of CPU samples, so one spike does not count", () => {
+    const sample = (api: number) => ({ api: { cpu: api, memoryMb: 100, containers: 2 } });
+    expect(averageResources([sample(14), sample(69), sample(13)])).toEqual({ api: { cpu: 14, memoryMb: 100, containers: 2 } });
+    expect(averageResources([])).toBeUndefined();
   });
 
   it("sees a backlog that grows during a step, not one that is merely large", () => {

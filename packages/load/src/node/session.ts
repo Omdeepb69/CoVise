@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { explainBottleneck } from "@covise/live";
 import type { LiveSnapshot, NormalizedSystem, TraceSpan, TraceSummary } from "@covise/core";
 import { benchmark, judge, type BenchmarkResult, type Limits, type Step } from "../controller.js";
-import { agrees, estimateCapacity, type Estimate } from "../capacity.js";
+import { agrees, estimateCapacity, type CpuSample, type Estimate } from "../capacity.js";
 import { CHALLENGE_WARMUP_SECONDS, checkRules, gradePhase, scoreOf, type Challenge, type Grade } from "../challenges.js";
 import type { ChaosRunner, Fault } from "@covise/chaos";
 import type { Scenario } from "../scenario.js";
@@ -76,7 +76,13 @@ export interface LoadReport {
 }
 
 /** The calibration load of an estimate: light enough that nothing queues. */
-export const CALIBRATION = { rate: 5, seconds: 15 } as const;
+/**
+ * Route times are measured at a rate light enough for even a small design (or a gateway's burst).
+ * At that rate a block uses a few percent of a core, too little to measure CPU reliably, so when
+ * the first estimate shows room, CPU is measured again at up to cpuRate: never above cpuShare of
+ * the capacity predicted so far.
+ */
+export const CALIBRATION = { rate: 5, seconds: 20, cpuRate: 25, cpuShare: 0.3 } as const;
 
 export const CHALLENGES_DIR = ".covise/challenges";
 
@@ -196,6 +202,18 @@ export class LoadSession {
     }
   }
 
+  /** CPU with no load running, or undefined if Docker cannot say. */
+  private async idleCpu(): Promise<Resources | undefined> {
+    return this.runner.idle().catch(() => undefined);
+  }
+
+  /** Container CPU measured during a step, for the estimate. */
+  private async cpuSample(step: MeasuredStep, idle: Resources | undefined): Promise<CpuSample | undefined> {
+    if (!step.resources || step.achieved <= 0) return undefined;
+    const hostCores = await this.runner.cores().catch(() => undefined);
+    return { rate: step.achieved, busy: step.resources, ...(idle ? { idle } : {}), ...(hostCores ? { hostCores } : {}) };
+  }
+
   private async runStep(scenario: Scenario, plan: StepPlan, settings: BenchmarkSettings): Promise<MeasuredStep> {
     this.current = { rate: plan.rate, startedAt: Date.now(), seconds: plan.warmupSeconds + plan.measureSeconds };
     try {
@@ -251,6 +269,7 @@ export class LoadSession {
     try {
       let breakingBottleneck: LoadReport["bottleneck"];
       let estimate: Estimate | undefined;
+      const idle = await this.idleCpu();
       const result = await benchmark({
         ...settings,
         cancelled: () => this.stop,
@@ -261,7 +280,7 @@ export class LoadSession {
           // The first step the system holds gives the route times at low load: predict from them.
           else if (!estimate) {
             const snap = await this.snapshot();
-            if (snap) estimate = estimateCapacity(system, scenario, snap);
+            if (snap) estimate = estimateCapacity(system, scenario, snap, undefined, await this.cpuSample(r, idle));
           }
           return r;
         },
@@ -355,13 +374,26 @@ export class LoadSession {
    * design's limits are worked out from it. With an expected rate, says how loaded each limit would be.
    */
   async estimate(scenario: Scenario, system: NormalizedSystem, expected?: number, settings: BenchmarkSettings = DEFAULT_SETTINGS): Promise<LoadReport> {
-    return this.load(scenario, system, CALIBRATION.rate, CALIBRATION.seconds, settings, { expected });
+    const first = await this.load(scenario, system, CALIBRATION.rate, CALIBRATION.seconds, settings, { expected });
+    if (first.outcome === "cancelled" || first.breaking || !first.estimate) return first;
+    // How much load is safe, from the limits that do not depend on the CPU this light load could
+    // not measure well: rate limits, pools, queues. If the second step breaks anyway, the first stands.
+    const steady = first.estimate.limits.filter((l) => l.kind !== "cpu").map((l) => l.capacity);
+    const room = steady.length ? Math.min(...steady) : CALIBRATION.cpuRate / CALIBRATION.cpuShare;
+    const cpuRate = Math.min(CALIBRATION.cpuRate, Math.floor(room * CALIBRATION.cpuShare));
+    if (cpuRate <= CALIBRATION.rate) return first;
+    // Route times from both steps (the live view's window covers them), CPU from the second.
+    const second = await this.load(scenario, system, cpuRate, CALIBRATION.seconds, settings, { expected });
+    if (!second.estimate || second.breaking) return first;
+    second.steps = [...first.steps, ...second.steps];
+    return second;
   }
 
   async load(scenario: Scenario, system: NormalizedSystem, rate: number, seconds: number, settings: BenchmarkSettings = DEFAULT_SETTINGS, estimate?: { expected?: number }): Promise<LoadReport> {
     this.begin("load");
     const report = this.base("load", scenario, system, settings);
     try {
+      const idle = estimate ? await this.idleCpu() : undefined;
       const result = await this.runStep(scenario, { rate, warmupSeconds: 0, measureSeconds: seconds, maxInFlight: settings.maxInFlight, timeoutSeconds: settings.timeoutSeconds }, settings);
       const step = { rate, result, verdict: judge(result, settings.limits) };
       this.steps.push(step);
@@ -369,7 +401,7 @@ export class LoadSession {
       if (!step.verdict.ok) report.breaking = { rate, why: rateLimitHint(system, scenario.target, step.verdict.why), ...(result.resources ? { resources: result.resources } : {}) };
       if (estimate) {
         const snap = await this.snapshot();
-        if (snap) report.estimate = estimateCapacity(system, scenario, snap, estimate.expected);
+        if (snap) report.estimate = estimateCapacity(system, scenario, snap, estimate.expected, await this.cpuSample(result, idle));
       }
       const b = await this.explain(system);
       if (b) report.bottleneck = b;

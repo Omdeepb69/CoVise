@@ -89,7 +89,7 @@ layout: {}
     expect(formatEstimate(e)).toMatch(/gateway\s+rate limit\s+150% of 100 req\/s\s+OVER: requests queue up and fail/);
   });
 
-  it("reports a queue that drains slower than it fills, without capping the entry rate", () => {
+  it("binds on a queue that drains slower than it fills: a growing backlog fails a benchmark", () => {
     const sys = model(`version: 1
 name: q
 nodes:
@@ -108,8 +108,60 @@ layout: {}
     const drain = e.limits.find((l) => l.kind === "drain")!;
     // 1 replica × prefetch 2 ÷ 0.2 s = 10 messages per second.
     expect(drain).toMatchObject({ async: true, block: "worker", capacity: 10 });
-    expect(e.binding?.kind).not.toBe("drain");
+    expect(e.binding).toBe(drain);
+    expect(e.capacity).toBe(10);
     expect(formatEstimate(e)).toMatch(/queue drain\s+500% of 10 req\/s\s+OVER: the queue grows without end/);
+    // Without a CPU sample, the worker's CPU is named as a gap.
+    expect(e.notModelled.join("\n")).toMatch(/worker's CPU \(one Python process/);
+  });
+
+  it("predicts the shortlinks tutorial's measured limit from container CPU (round 2: 190 req/s, the clicks backlog grew at 210)", () => {
+    const sys = model(`version: 1
+name: shortlinks
+nodes:
+  gateway: { type: nginx, config: { hostPort: 8080, rateLimitRps: 2000, rateLimitBurst: 2000 } }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  cache: { type: redis }
+  mq: { type: rabbitmq }
+  worker: { type: worker }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: cache }
+  - { from: api, to: mq, config: { queue: clicks } }
+  - { from: worker, to: mq, config: { mode: consume, queue: clicks } }
+  - { from: worker, to: db }
+layout: {}
+`);
+    const sc: Scenario = {
+      target: "gateway",
+      baseUrl: "http://gateway:80",
+      source: "load.yaml",
+      skipped: [],
+      requests: [
+        { name: "GET /c", method: "GET", path: "/c", weight: 8, served: { service: "api", route: "GET /{code}", reaches: ["cache", "db", "mq"] } },
+        { name: "GET /links/c", method: "GET", path: "/links/c", weight: 1, served: { service: "api", route: "GET /links/{code}", reaches: ["db"] } },
+        { name: "POST /links", method: "POST", path: "/links", weight: 1, served: { service: "api", route: "POST /links", reaches: ["db"] } },
+      ],
+    };
+    // Route times at low load, as the live view measured them.
+    const live = snap(sys, { api: { "GET /{code}": stats(4), "GET /links/{code}": stats(3), "POST /links": stats(5) } }, { "api>db": 1, "api>cache": 0.5, "api>mq": 0.5 }, { worker: 9 });
+    // docker stats at 210 req/s.
+    const busy = { api: { cpu: 150, containers: 2 }, worker: { cpu: 92, containers: 1 }, db: { cpu: 53, containers: 1 }, mq: { cpu: 15, containers: 1 }, gateway: { cpu: 10, containers: 1 }, "load generator": { cpu: 14, containers: 1 } };
+    const before = estimateCapacity(sys, sc, live);
+    const after = estimateCapacity(sys, sc, live, undefined, { rate: 210, busy, hostCores: 8 });
+    // Spans alone: api's own time, far too optimistic.
+    expect(before.capacity).toBeGreaterThan(500);
+    expect(agrees(before.capacity!, 190)).toBe(false);
+    // Container CPU: the single worker process binds. 92% ÷ 168 messages/s = 5.5 ms each; 1 core = 183/s; ÷ 0.8 = 228 req/s.
+    expect(after.binding).toMatchObject({ kind: "cpu", block: "worker", async: true });
+    expect(after.capacity).toBe(228);
+    expect(agrees(after.capacity!, 190)).toBe(true);
+    // api: 2 cores ÷ (150% ÷ 210 req/s = 7.1 ms) = 280 req/s.
+    expect(Math.round(after.limits.find((l) => l.kind === "cpu" && l.block === "api")!.capacity)).toBe(280);
+    expect(after.limits.find((l) => l.block === "this machine")).toBeDefined();
+    expect(formatEstimate(after)).toMatch(/limited by worker's CPU: past it the backlog of api → mq → worker grows/);
   });
 
   it("lists a call to another service of ours as not modelled, rather than leaving it out", () => {

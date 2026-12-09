@@ -115,7 +115,7 @@ export class LoadCommands {
     const ready = await this.prepare(document, root);
     if (!ready) return undefined;
     const { scenario, system } = ready;
-    return this.withProgress(`Covise: measuring route times (${CALIBRATION.rate} req/s for ${CALIBRATION.seconds} s) to predict the capacity`, root, () =>
+    return this.withProgress(`Covise: measuring route times and CPU (${CALIBRATION.rate} req/s for ${CALIBRATION.seconds} s, then up to ${CALIBRATION.cpuRate} req/s if the system has room) to predict the capacity`, root, () =>
       this.session(root).estimate(scenario, system, expected ?? undefined),
     );
   }

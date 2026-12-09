@@ -71,7 +71,8 @@ export function parseStats(lines: string, nodes: Map<string, string>): Resources
     entry.containers++;
   }
   for (const r of Object.values(out)) {
-    r.cpu = Math.round(r.cpu);
+    // One decimal: at a light calibration load a block may use 2.5% of a core.
+    r.cpu = Math.round(r.cpu * 10) / 10;
     r.memoryMb = Math.round(r.memoryMb);
   }
   return out;
@@ -94,6 +95,29 @@ export function growing(before: LiveSnapshot | undefined, after: LiveSnapshot | 
   return [...b].filter(([k, v]) => v - (a.get(k) ?? 0) > 50 && v > (a.get(k) ?? 0) * 1.5).map(([k]) => k);
 }
 
+/**
+ * The median of several samples, per block: one docker stats reading is noisy at low load, and a
+ * single spike (a garbage collection, a telemetry export) would drag a mean far off.
+ */
+export function averageResources(samples: Resources[]): Resources | undefined {
+  if (!samples.length) return undefined;
+  const median = (values: number[]) => {
+    const v = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(v.length / 2);
+    return v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2;
+  };
+  const out: Resources = {};
+  for (const id of new Set(samples.flatMap((sample) => Object.keys(sample)))) {
+    const seen = samples.map((sample) => sample[id]).filter((r): r is Resources[string] => !!r);
+    out[id] = {
+      cpu: Math.round(median(seen.map((r) => r.cpu)) * 10) / 10,
+      memoryMb: Math.round(median(seen.map((r) => r.memoryMb))),
+      containers: Math.max(...seen.map((r) => r.containers)),
+    };
+  }
+  return out;
+}
+
 export interface StepOptions {
   plan: StepPlan;
   /** The live view, when Covise follows the stack: used to see backlogs grow. */
@@ -103,7 +127,7 @@ export interface StepOptions {
 }
 
 export interface MeasuredStep extends StepResult {
-  /** Per block, sampled in the middle of the measured part. Includes "load generator". */
+  /** Per block, the median of samples across the measured part. Includes "load generator". */
   resources?: Resources;
 }
 
@@ -168,6 +192,20 @@ export class LoadRunner {
     return parseStats(r.stdout, named);
   }
 
+  /** CPU per block with no load running: subtracted, so only the load's share is counted. */
+  async idle(): Promise<Resources | undefined> {
+    const containers = await this.containers();
+    const samples = [await this.stats(containers), await this.stats(containers), await this.stats(containers)];
+    return averageResources(samples);
+  }
+
+  /** CPU cores Docker's containers share: the machine's, or Docker Desktop's VM. */
+  async cores(): Promise<number | undefined> {
+    const r = await docker(["info", "--format", "{{.NCPU}}"]);
+    const n = Number.parseInt(r.stdout.trim(), 10);
+    return r.code === 0 && n > 0 ? n : undefined;
+  }
+
   /** One step: warm-up, then the measured part, at a fixed arrival rate. */
   async step(scenario: Scenario, o: StepOptions): Promise<MeasuredStep> {
     if (this.cancelled) throw new LoadError("Load test stopped.");
@@ -213,10 +251,12 @@ export class LoadRunner {
     ];
     const total = o.plan.warmupSeconds + o.plan.measureSeconds;
     let before: LiveSnapshot | undefined;
-    let resources: Resources | undefined;
+    // Three CPU samples spread over the measured part (each docker stats call takes about 2 s); the median counts.
+    const samples: Resources[] = [];
+    const sampleAt = [0.25, 0.5, 0.75].map((f) => (o.plan.warmupSeconds + o.plan.measureSeconds * f) * 1000);
     const timers = [
       setTimeout(() => void o.snapshot?.().then((s) => (before = s)), o.plan.warmupSeconds * 1000 + 1000),
-      setTimeout(() => void this.stats(containers).then((r) => (resources = r)), (o.plan.warmupSeconds + o.plan.measureSeconds / 2) * 1000),
+      ...sampleAt.map((at) => setTimeout(() => void this.stats(containers).then((r) => samples.push(r)), at)),
     ];
     try {
       const run = await docker(args, (total + o.plan.timeoutSeconds + 60) * 1000);
@@ -231,8 +271,9 @@ export class LoadRunner {
       const result: MeasuredStep = { ...parseSummary(summary, o.plan.rate, o.plan.measureSeconds), maxInFlight: o.plan.maxInFlight };
       const grew = growing(before, await o.snapshot?.());
       if (grew.length) result.backlogGrowing = grew;
-      // Wait briefly for a stats sample still in flight.
-      for (let i = 0; i < 30 && !resources; i++) await new Promise((r) => setTimeout(r, 100));
+      // Wait briefly for stats samples still in flight.
+      for (let i = 0; i < 30 && samples.length < sampleAt.length; i++) await new Promise((r) => setTimeout(r, 100));
+      const resources = averageResources(samples);
       if (resources) {
         result.resources = resources;
         const generator = resources["load generator"];

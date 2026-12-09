@@ -47,17 +47,27 @@ through MCP, `load_status` returns it.
 **Covise: Predict the Capacity from the Design** (or the `estimate_capacity` MCP tool) works out
 how many requests per second the design should hold, and which part gives out first.
 
-1. It sends a light calibration load (5 requests per second for 15 seconds) with the same mix
-   as a benchmark.
-2. It measures how long each route takes when nothing is queueing.
-3. It works out each limit as a formula, from the diagram's settings and those measured times.
+1. It measures each container's CPU with nothing running.
+2. It sends a light calibration load (5 requests per second for 20 seconds) with the same mix
+   as a benchmark, and measures how long each route takes when nothing is queueing.
+3. At 5 requests per second a block uses a few percent of a core, too little to measure CPU
+   reliably. So if that first estimate shows room, it sends a second calibration load at 30% of
+   the capacity predicted so far, at most 25 requests per second, and measures each container's
+   CPU there (the mean of three `docker stats` samples, minus the idle CPU). A small system skips
+   this step.
+4. It works out each limit as a formula, from the diagram's settings and those measurements.
 
 | Limit | Formula |
 | --- | --- |
 | Gateway rate limit | `rateLimitRps`. All generated load comes from one client. |
 | Database connection pool | (replicas × processes × pool size × 2) ÷ request time. The generated code allows as many overflow connections as the pool size. A connection is held for the whole request, not just the query: a route that runs a 100 ms query and then waits 100 ms elsewhere allowed 10 requests per second with 2 connections, not 20. |
-| Python processes | replicas × processes ÷ the time a request spends in the process rather than waiting on what it calls. |
-| Queue consumers | (replicas × prefetch for RabbitMQ, or one per partition for Kafka) ÷ handling time. This does not slow requests down: past it, the queue grows. |
+| Python processes | replicas × processes (each uses at most one core) ÷ CPU per request. CPU per request is the container's measured CPU ÷ the rate that reached it, so it includes the framework, telemetry and logging. Without a CPU measurement it falls back to the time a request spends in the process rather than waiting on calls, which is too optimistic, and says so. |
+| Queue consumers | (replicas × prefetch for RabbitMQ, or one per partition for Kafka) ÷ handling time. |
+| Consumer CPU | replicas × processes ÷ measured CPU per message. Prefetch is concurrency, not cores: a worker is one Python process however many messages it holds. |
+| This machine | its cores (as Docker reports them) ÷ the CPU per request of every container together, the load generator included. |
+
+The prediction is the lowest limit, queue limits included: past a queue limit requests still
+succeed, but the backlog grows, and a benchmark does not call that sustained.
 
 Every input is labelled as coming from the config, measured, or assumed. Anything the estimate
 cannot know is listed as not modelled instead of guessed: the database's own CPU and disk,
@@ -69,7 +79,9 @@ A benchmark includes the same prediction, made at its first step, and says wheth
 limit agrees (within 30%). If they disagree, the limit is something the estimate does not model.
 
 On the stack in `e2e:load`, the design predicts 18 requests per second and the benchmark
-measures 19.
+measures 19. On the tutorial's shortlinks system with the gateway limit raised, the old estimate
+(span times only) predicted 712 and the benchmark measured 190: the single worker process was
+out of CPU. With container CPU it predicts the worker as the limit.
 
 ## What gets requested
 

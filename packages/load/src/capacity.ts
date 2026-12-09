@@ -29,9 +29,28 @@ export interface Limit {
   async?: boolean;
 }
 
+/** CPU per block, in percent of one core, summed over its containers (docker stats). */
+export type CpuUse = Record<string, { cpu: number; containers: number }>;
+
+/**
+ * Container CPU measured while a known rate of the scenario ran, and with nothing running:
+ * real CPU per request, including the framework, telemetry and logging that spans do not show.
+ */
+export interface CpuSample {
+  /** Requests per second achieved at the entry while busy was sampled. */
+  rate: number;
+  busy: CpuUse;
+  idle?: CpuUse;
+  /** CPU cores of the machine (or Docker's VM): every container shares them. */
+  hostCores?: number;
+}
+
 export interface Estimate {
   target: string;
-  /** The lowest synchronous limit: the rate the design should hold. undefined when nothing could be modelled. */
+  /**
+   * The lowest limit: the rate the design should hold. Async limits count too: past them a
+   * backlog grows, and a benchmark does not call that sustained. undefined when nothing could be modelled.
+   */
   capacity?: number;
   binding?: Limit;
   limits: Limit[];
@@ -57,15 +76,34 @@ const ms = (n: number) => `${round(n, 1)} ms`;
  * - A gateway's per-client rate limit caps all load from one client.
  * - A database connection is held for the whole request (measured: SQLAlchemy keeps it until the
  *   session closes at the end of the request), so a pool allows connections ÷ request time.
- * - A Python process runs one request at a time on the CPU: processes ÷ time not spent waiting.
- * - A queue drains at consumers ÷ handling time; past that, a backlog grows.
+ * - A Python process uses at most one core: processes ÷ CPU per request. CPU per request is the
+ *   container CPU measured at a known rate (minus idle) when a sample is given, else the route time
+ *   not spent waiting on calls, which leaves out framework and telemetry overhead.
+ * - A queue drains at consumers ÷ handling time, and no faster than its consumers' CPU allows;
+ *   past that, a backlog grows.
+ * - All containers share the machine's cores.
  */
-export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, snapshot: LiveSnapshot, expectedRate?: number): Estimate {
+export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, snapshot: LiveSnapshot, expectedRate?: number, cpu?: CpuSample): Estimate {
   const limits: Limit[] = [];
   const notModelled = new Set<string>();
   const node = (id: string) => system.nodes.find((n) => n.id === id);
   const total = scenario.requests.reduce((a, r) => a + r.weight, 0) || 1;
   const target = node(scenario.target);
+  const hostCores = cpu?.hostCores;
+  /** Percent of one core a block used for the load, above what it uses idle. */
+  const used = (id: string): number | undefined => {
+    const busy = cpu?.busy[id];
+    if (!cpu || !busy || cpu.rate <= 0) return undefined;
+    const value = busy.cpu - (cpu.idle?.[id]?.cpu ?? 0);
+    // Below 1% of a core the sample is mostly noise.
+    return value >= 1 ? value : undefined;
+  };
+  const cpuInputs = (id: string, pct: number): Input[] => [
+    { name: `${id} CPU while ${round(cpu!.rate, 1)} req/s ran`, value: round(cpu!.busy[id]!.cpu, 1), unit: "% of a core", source: "measured" },
+    { name: `${id} CPU idle`, value: round(cpu!.idle?.[id]?.cpu ?? 0, 1), unit: "% of a core", source: cpu!.idle ? "measured" : "assumed" },
+    { name: `${id} CPU for the load`, value: round(pct, 1), unit: "% of a core", source: "measured" },
+  ];
+  const cores = (processes: number) => (hostCores ? Math.min(processes, hostCores) : processes);
 
   if (target?.type === "nginx") {
     if (target.config.rateLimitEnabled) {
@@ -134,31 +172,51 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
           { name: "connection held for the whole request", value: 1, source: "measured" },
         ],
       });
+      const pooler = node(e.to);
+      if (pooler?.type === "pgbouncer") {
+        notModelled.add(`${e.to}'s shared pool of ${Number(pooler.config.poolSize ?? 20)} database connections (${pooler.config.poolMode === "session" ? "held while a client stays connected" : "held only while a transaction runs"}): past it, clients wait in PgBouncer's queue`);
+      }
       notModelled.add(`${e.to}'s own CPU and disk (assumed to keep up with the queries it gets)`);
     }
 
-    // CPU: time a request spends in the process rather than waiting on what it calls.
-    let cpuMs = 0;
-    const cpuInputs: Input[] = [];
-    for (const r of routes) {
-      let waiting = 0;
-      for (const e of system.edges) {
-        if (e.from !== id || !r.reaches.includes(e.to)) continue;
-        const s = snapshot.edges[edgeKey(e.index)];
-        if (s?.count) waiting += s.p50;
+    // CPU: measured per request when a sample is given, else the time not spent waiting on calls.
+    const measuredPct = used(id);
+    const usable = cores(replicas * processes);
+    if (measuredPct !== undefined) {
+      // CPU seconds per request that reaches this service.
+      const perRequest = measuredPct / 100 / (cpu!.rate * share);
+      limits.push({
+        kind: "cpu",
+        block: id,
+        capacity: usable / perRequest / share,
+        share,
+        formula: `${usable} cores (${replicas} × ${processes} processes${usable < replicas * processes ? `, capped at the machine's ${hostCores}` : ""}) ÷ ${ms(perRequest * 1000)} of CPU per request (measured: ${round(measuredPct)}% of a core at ${round(cpu!.rate * share, 1)} req/s)`,
+        inputs: [...sizing, ...cpuInputs(id, measuredPct), { name: "a Python process uses at most one core", value: 1, source: "assumed" }],
+      });
+    } else {
+      let cpuMs = 0;
+      const selfInputs: Input[] = [];
+      for (const r of routes) {
+        let waiting = 0;
+        for (const e of system.edges) {
+          if (e.from !== id || !r.reaches.includes(e.to)) continue;
+          const s = snapshot.edges[edgeKey(e.index)];
+          if (s?.count) waiting += s.p50;
+        }
+        const self = Math.max(r.ms - waiting, 0.5);
+        cpuMs += r.share * self;
+        selfInputs.push({ name: `${r.route}: own time (p50 ${ms(r.ms)} minus calls ${ms(waiting)})`, value: round(self, 1), unit: "ms", source: "measured" });
       }
-      const self = Math.max(r.ms - waiting, 0.5);
-      cpuMs += r.share * self;
-      cpuInputs.push({ name: `${r.route}: own time (p50 ${ms(r.ms)} minus calls ${ms(waiting)})`, value: round(self, 1), unit: "ms", source: "measured" });
+      limits.push({
+        kind: "cpu",
+        block: id,
+        capacity: usable / (cpuMs / 1000),
+        share,
+        formula: `${usable} processes (${replicas} × ${processes}) ÷ ${ms(cpuMs / share)} of their own time per request`,
+        inputs: [...sizing, ...selfInputs, { name: "a process works on one request at a time; waiting on calls costs it nothing", value: 1, source: "assumed" }],
+      });
+      notModelled.add(`${id}'s framework, telemetry and logging CPU (no container CPU was measured, so its CPU limit is too high)`);
     }
-    limits.push({
-      kind: "cpu",
-      block: id,
-      capacity: (replicas * processes) / (cpuMs / 1000),
-      share,
-      formula: `${replicas * processes} processes (${replicas} × ${processes}) ÷ ${ms(cpuMs / share)} of their own time per request`,
-      inputs: [...sizing, ...cpuInputs, { name: "a process works on one request at a time; waiting on calls costs it nothing", value: 1, source: "assumed" }],
-    });
 
     // Calls to other services of ours: their time is in this route's, their own limits are not.
     for (const e of system.edges) {
@@ -209,6 +267,27 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
           inputs,
           async: true,
         });
+        // Concurrency is not cores: a worker is one Python process, however many messages it holds.
+        const consumerPct = used(c.from);
+        if (consumerPct !== undefined) {
+          const processesC = Number(consumer.config.processes ?? 1);
+          const usableC = cores(replicasC * processesC);
+          const perMessage = consumerPct / 100 / (cpu!.rate * producing);
+          limits.push({
+            kind: "cpu",
+            block: c.from,
+            connection: `${id} → ${e.to} → ${c.from}`,
+            capacity: usableC / perMessage / producing,
+            share: producing,
+            formula: `${usableC} cores (${replicasC} × ${processesC} process) ÷ ${ms(perMessage * 1000)} of CPU per message, for the ${round(producing * 100)}% of requests that send one`,
+            inputs: [
+              { name: `${c.from} replicas`, value: replicasC, source: "config" },
+              ...cpuInputs(c.from, consumerPct),
+              { name: "a Python process uses at most one core", value: 1, source: "assumed" },
+            ],
+            async: true,
+          });
+        } else notModelled.add(`${c.from}'s CPU (one Python process, whatever its prefetch): not measured, so its queue may back up sooner than the drain limit says`);
       }
     }
   }
@@ -218,8 +297,29 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
     if (n.type === "external-api") notModelled.add(`${n.id}'s capacity and rate limits (a third party)`);
   }
 
-  const sync = limits.filter((l) => !l.async);
-  const binding = sync.reduce<Limit | undefined>((a, l) => (!a || l.capacity < a.capacity ? l : a), undefined);
+  // Every container, the load generator included, shares the machine's cores.
+  if (cpu && hostCores) {
+    const all = Object.entries(cpu.busy).map(([id, b]) => [id, Math.max(b.cpu - (cpu.idle?.[id]?.cpu ?? 0), 0)] as const);
+    const total = all.reduce((a, [, v]) => a + v, 0);
+    if (total >= 1) {
+      const perRequest = total / 100 / cpu.rate;
+      limits.push({
+        kind: "cpu",
+        block: "this machine",
+        capacity: hostCores / perRequest,
+        share: 1,
+        formula: `${hostCores} cores ÷ ${ms(perRequest * 1000)} of CPU per request across every container (measured: ${round(total)}% of a core at ${round(cpu.rate, 1)} req/s)`,
+        inputs: [
+          { name: "machine cores", value: hostCores, source: "measured" },
+          ...all.filter(([, v]) => v >= 0.5).sort((a, b) => b[1] - a[1]).map(([id, v]): Input => ({ name: `${id} CPU for the load`, value: round(v, 1), unit: "% of a core", source: "measured" })),
+          { name: "nothing else on the machine needs its CPU", value: 1, source: "assumed" },
+        ],
+      });
+    }
+  }
+
+  // A backlog that keeps growing fails a benchmark step, so async limits bind too.
+  const binding = limits.reduce<Limit | undefined>((a, l) => (!a || l.capacity < a.capacity ? l : a), undefined);
   const out: Estimate = { target: scenario.target, limits, notModelled: [...notModelled], ...(binding ? { capacity: round(binding.capacity), binding } : {}) };
   if (expectedRate !== undefined) {
     out.expected = { rate: expectedRate, load: limits.map((limit) => ({ limit, utilization: expectedRate / limit.capacity })).sort((a, b) => b.utilization - a.utilization) };
@@ -237,7 +337,10 @@ const KIND: Record<Limit["kind"], string> = { "rate-limit": "rate limit", pool: 
 export function formatEstimate(e: Estimate): string {
   const lines: string[] = [];
   if (e.binding) {
-    lines.push(`Predicted from the design: about ${e.capacity} requests per second to ${e.target}, limited by ${e.binding.connection ?? e.binding.block}'s ${KIND[e.binding.kind]}.`);
+    const where = e.binding.kind === "cpu" && e.binding.async ? e.binding.block : (e.binding.connection ?? e.binding.block);
+    lines.push(
+      `Predicted from the design: about ${e.capacity} requests per second to ${e.target}, limited by ${where}'s ${KIND[e.binding.kind]}${e.binding.async ? `: past it the backlog of ${e.binding.connection} grows` : ""}.`,
+    );
   } else lines.push(`Could not predict a capacity for ${e.target}: nothing on its path could be modelled.`);
   if (e.expected) {
     lines.push("", `At ${e.expected.rate} requests per second:`);

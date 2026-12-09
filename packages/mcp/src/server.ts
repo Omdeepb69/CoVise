@@ -430,7 +430,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
     "estimate_capacity",
     {
       title: "Predict the capacity from the design",
-      description: `Predict how many requests per second the running design holds, and what limits it first: the gateway's rate limit, a database connection pool, Python processes, a queue's consumers. Sends a light calibration load (${CALIBRATION.rate} req/s for ${CALIBRATION.seconds} s, same mix as benchmark) to measure each route's time, then works out every limit as a formula over labelled inputs (config, measured, assumed). With expected_rps, says how loaded each limit would be. Compare with benchmark, whose report includes the same prediction and whether the measurement agrees.`,
+      description: `Predict how many requests per second the running design holds, and what limits it first: the gateway's rate limit, a database connection pool, Python processes, a queue's consumers. Sends a light calibration load (${CALIBRATION.rate} req/s for ${CALIBRATION.seconds} s, same mix as benchmark) to measure each route's time, then, if the system has room, up to ${CALIBRATION.cpuRate} req/s to measure each container's CPU; then works out every limit as a formula over labelled inputs (config, measured, assumed). With expected_rps, says how loaded each limit would be. Compare with benchmark, whose report includes the same prediction and whether the measurement agrees.`,
       inputSchema: {
         expected_rps: z.number().positive().optional().describe("The rate you expect at the entry, to see each limit's load"),
         target: z.string().optional().describe("Block the requests enter: a gateway (default) or a Python service"),
