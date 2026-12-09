@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as vscode from "vscode";
-import { applyOps, OpError, type HostMessage, type WebviewMessage } from "@covise/core";
+import { applyOps, normalize, OpError, parseSystem, type HostMessage, type WebviewMessage } from "@covise/core";
+import { registry } from "@covise/blocks";
+import { locateCode } from "@covise/codegen";
 import { generateProject, projectRoot } from "./project";
 import type { Runner } from "./runner";
 import type { LiveManager } from "./live";
@@ -156,7 +159,7 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
         await vscode.commands.executeCommand("vscode.openWith", document.uri, "default", { viewColumn: vscode.ViewColumn.Beside });
         break;
       case "openCode":
-        await this.openCode(document, message.nodeId);
+        await this.openCode(document, message.target);
         break;
       case "openUrl":
         if (/^https?:\/\/localhost(:\d+)?\//.test(message.url)) await vscode.env.openExternal(vscode.Uri.parse(message.url));
@@ -221,16 +224,43 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
     return true;
   }
 
-  private async openCode(document: vscode.TextDocument, nodeId: string): Promise<void> {
-    const dir = vscode.Uri.joinPath(projectRoot(document), "services", nodeId);
-    const candidates = ["app/routes.py", "app/handlers.py", "app/sagas.py", "app/projection.py", "app/page.tsx", "gen/main.py"].map((p) => vscode.Uri.joinPath(dir, p));
-    const target = candidates.find((uri) => existsSync(uri.fsPath));
-    if (!target) {
-      const choice = await vscode.window.showInformationMessage(`${nodeId} has no code yet. Generate the system first.`, "Generate");
+  /** Open a block's code or configuration, or the line where a service uses a connection. */
+  private async openCode(document: vscode.TextDocument, target: FocusTarget): Promise<void> {
+    const parsed = parseSystem(document.getText());
+    if (!parsed.ok) {
+      void vscode.window.showWarningMessage("Fix the errors in system.yaml first: Covise cannot read the design.");
+      return;
+    }
+    const root = projectRoot(document).fsPath;
+    const read = (path: string) => {
+      try {
+        return readFileSync(join(root, path), "utf8");
+      } catch {
+        return undefined;
+      }
+    };
+    const list = (path: string) => {
+      try {
+        return readdirSync(join(root, path));
+      } catch {
+        return [];
+      }
+    };
+    const found = locateCode(normalize(parsed.model, registry), target, read, list);
+    if (!found) {
+      const what = target.kind === "node" ? target.id : "This connection";
+      const choice = await vscode.window.showInformationMessage(`${what} has no code yet. Generate the system first.`, "Generate");
       if (choice) await vscode.commands.executeCommand("covise.generate");
       return;
     }
-    await vscode.window.showTextDocument(target, { viewColumn: vscode.ViewColumn.Beside, preview: false });
+    const at = new vscode.Position(found.line, 0);
+    const editor = await vscode.window.showTextDocument(vscode.Uri.file(join(root, found.path)), {
+      viewColumn: vscode.ViewColumn.Beside,
+      preview: false,
+      selection: new vscode.Range(at, at),
+    });
+    editor.revealRange(new vscode.Range(at, at), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    if (found.note) void vscode.window.showInformationMessage(found.note);
   }
 
   private html(webview: vscode.Webview, root: vscode.Uri): string {

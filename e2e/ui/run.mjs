@@ -95,6 +95,30 @@ try {
     text = await yaml();
     check("Delete key removes block and its edges", !text.includes("cache:") && !/to: cache/.test(text), text);
 
+    const opened = () => page.evaluate(() => window.__coviseHarness.log.filter((m) => m.type === "openCode").map((m) => JSON.stringify(m.target)));
+    const viewport = () => page.$eval(".react-flow__viewport", (e) => e.style.transform);
+    const zoomBefore = await viewport();
+    await page.$eval(node("db"), (e) => e.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await wait(200);
+    check("double-clicking a block opens its code (and does not zoom)", (await opened()).includes('{"kind":"node","id":"db"}') && (await viewport()) === zoomBefore, `${await opened()} ${zoomBefore} → ${await viewport()}`);
+    const edgeIndex = await page.$eval(".react-flow__edge", (e) => {
+      e.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      e.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      return [...document.querySelectorAll(".react-flow__edge")].indexOf(e);
+    });
+    await wait(200);
+    check("double-clicking a connection opens the code that uses it", (await opened()).some((t) => t.includes('"kind":"edge"')), `${await opened()} (edge ${edgeIndex})`);
+    const before2 = (await opened()).length;
+    const button = await page.evaluateHandle(() => [...document.querySelectorAll(".inspector-actions button")].find((b) => b.textContent.includes("Open code")));
+    if (button.asElement()) await button.asElement().click();
+    await wait(200);
+    const after = await opened();
+    check("a selected connection has an Open code button", after.length === before2 + 1 && after.at(-1).includes('"kind":"edge"'), after.join(" "));
+    await page.click(node("db"));
+    await wait(200);
+    const label = await page.$$eval(".inspector-actions button", (bs) => bs.map((b) => b.textContent.trim()).join("|"));
+    check("a data store offers Open config", label.includes("Open config"), label);
+
     await page.click(".react-flow__pane", { offset: { x: 30, y: 30 } }).catch(() => {});
     await wait(200);
     check("no runtime errors", errors.length === 0, errors.join(" | "));

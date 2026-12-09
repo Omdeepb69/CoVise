@@ -10,6 +10,9 @@ import { EdgeLiveSection, NodeLivePanel } from "../live/LiveInspector";
 import { useLive } from "../live/liveStore";
 import { isLive } from "../live/summary";
 
+/** Blocks whose service has code the person writes; the rest open their generated configuration. */
+const CODE_BLOCKS = ["fastapi-service", "worker", "nextjs", "saga", "read-model"];
+
 export function Inspector() {
   const selection = useStore((s) => s.selection);
   const system = useStore((s) => s.system);
@@ -111,7 +114,7 @@ function NodeInspector({ node }: { node: NormalizedNode }) {
   const diagnostics = useMemo(() => diagnosticsFor(allDiagnostics, { kind: "node", id: node.id }), [allDiagnostics, node.id]);
   const edges = useMemo(() => allEdges.filter((e) => e.from === node.id || e.to === node.id), [allEdges, node.id]);
   const { manifest } = node;
-  const hasCode = ["fastapi-service", "worker", "nextjs", "saga", "read-model"].includes(node.type);
+  const hasCode = CODE_BLOCKS.includes(node.type);
 
   return (
     <div className="inspector-body">
@@ -155,12 +158,15 @@ function NodeInspector({ node }: { node: NormalizedNode }) {
           <ConnectionList node={node} edges={edges} />
           <NotesField id={node.id} notes={raw?.notes ?? ""} />
           <div className="inspector-actions">
-            {hasCode && (
-              <button type="button" className="button button-secondary" onClick={() => getBridge().post({ type: "openCode", nodeId: node.id })}>
-                <Icon name="code" size={14} />
-                Open code
-              </button>
-            )}
+            <button
+              type="button"
+              className="button button-secondary"
+              title={hasCode ? "Open this block's code beside the diagram (or double-click the block)" : "Open the generated configuration for this block (or double-click the block)"}
+              onClick={() => getBridge().post({ type: "openCode", target: { kind: "node", id: node.id } })}
+            >
+              <Icon name="code" size={14} />
+              {hasCode ? "Open code" : "Open config"}
+            </button>
             <button
               type="button"
               className="button button-quiet button-danger"
@@ -338,6 +344,15 @@ function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
           onChange={(key, value) => dispatch([{ op: "setEdgeConfig", index: edge.index, key, value }], "Configure connection")}
         />
         <div className="inspector-actions">
+          <button
+            type="button"
+            className="button button-secondary"
+            title="Open the code that uses this connection (or double-click the connection)"
+            onClick={() => getBridge().post({ type: "openCode", target: { kind: "edge", index: edge.index } })}
+          >
+            <Icon name="code" size={14} />
+            Open code
+          </button>
           <button
             type="button"
             className="button button-quiet button-danger"

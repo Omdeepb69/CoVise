@@ -30,7 +30,8 @@ export type WebviewMessage =
   | { type: "run" }
   | { type: "stop" }
   | { type: "openText" }
-  | { type: "openCode"; nodeId: string }
+  /** Open a block's code or configuration, or the line where a service uses a connection. */
+  | { type: "openCode"; target: { kind: "node"; id: string } | { kind: "edge"; index: number } }
   | { type: "openUrl"; url: string }
   | { type: "getTrace"; traceId: string }
   /** Look at a past moment (epoch ms), or null to follow live again. */

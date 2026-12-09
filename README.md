@@ -130,6 +130,7 @@ live, and break it on purpose. The finished project is in
 | Canvas | Drag from the library, drag to connect (only valid connections are accepted, and each one is explained), rename, configure, delete, tidy layout, minimap, starter patterns. Light and dark themes follow VS Code's. |
 | Inspector | Settings generated from each block's schema, connection settings, design notes, and a list of the block's connections. |
 | Learn tab | For every block: what it is, when to use it and when not to, pitfalls, and how it scales. |
+| Jump to code | Double-click a block to open its code beside the diagram (for a gateway or data store, its generated configuration). Double-click a connection to open the line that uses it: the `upstream` in nginx.conf, the handler that consumes a queue, the first route that uses the database. If no code uses it yet, the generated name to use opens instead. The inspector has the same **Open code** button. |
 | Design review | Live checks: a queue without a consumer, an idle worker, the connection-pool budget across replicas, a shared database, synchronous call cycles and deep chains, a single replica, duplicate routes. Findings appear on the canvas and in VS Code's Problems panel. |
 
 ![The Learn tab for RabbitMQ: use it when, avoid it when, pitfalls, how it scales](docs/images/learn-tab.png)
@@ -193,7 +194,8 @@ Covise reads the Python in `services/*/app/` and compares it with the diagram. I
 
 Findings appear in the Problems panel when you save. **Code lenses** above each route and call
 say which connection it implements, with its live latency while the system runs. Click one to
-open the diagram on that connection. See [code analysis](docs/code-analysis.md).
+open the diagram on that connection; double-click a connection on the diagram to go the other
+way, to the code. See [code analysis](docs/code-analysis.md).
 
 ### Load tests, benchmarks and capacity
 

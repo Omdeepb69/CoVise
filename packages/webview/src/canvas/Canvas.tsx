@@ -18,6 +18,7 @@ import { useStore, worstSeverity } from "../store";
 import { BlockNode, type BlockFlowNode } from "./BlockNode";
 import { ConnectionEdge, GhostEdge, type ConnectionFlowEdge, type GhostFlowEdge } from "./ConnectionEdge";
 import { useLive } from "../live/liveStore";
+import { getBridge } from "../bridge";
 import { isLive } from "../live/summary";
 import { autoLayout, freeSpot, NODE_HEIGHT, NODE_WIDTH, visualEnds } from "./layout";
 import { EmptyCanvas } from "./EmptyCanvas";
@@ -303,7 +304,12 @@ export function Canvas() {
         onNodeDragStop={onNodeDragStop}
         onNodeClick={(_, node) => select({ kind: "node", id: node.id })}
         onEdgeClick={(_, edge) => edge.type === "connection" && edge.data && select({ kind: "edge", index: (edge as ConnectionFlowEdge).data!.edge.index })}
+        onNodeDoubleClick={(_, node) => getBridge().post({ type: "openCode", target: { kind: "node", id: node.id } })}
+        onEdgeDoubleClick={(_, edge) =>
+          edge.type === "connection" && edge.data && getBridge().post({ type: "openCode", target: { kind: "edge", index: (edge as ConnectionFlowEdge).data!.edge.index } })
+        }
         onPaneClick={() => select(null)}
+        zoomOnDoubleClick={false}
         onConnect={onConnect}
         isValidConnection={isValidConnection}
         onBeforeDelete={onBeforeDelete}

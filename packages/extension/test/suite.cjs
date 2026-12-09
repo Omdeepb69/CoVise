@@ -68,6 +68,30 @@ exports.run = async function run() {
     assert.ok(fs.existsSync(path.join(folder.fsPath, "services/api/gen/main.py")));
     assert.ok(fs.existsSync(path.join(folder.fsPath, "services/worker/app/handlers.py")));
   });
+  await check("open code: a block opens its code, a connection opens the line that uses it", async () => {
+    const api = ext.exports;
+    const opened = async (target) => {
+      await vscode.commands.executeCommand("vscode.openWith", systemUri, "covise.designer");
+      await api.dispatch({ type: "openCode", target });
+      return until("the editor", async () => {
+        const editor = vscode.window.activeTextEditor;
+        return editor && !editor.document.uri.fsPath.endsWith("system.yaml") ? editor : undefined;
+      });
+    };
+    const rel = (editor) => path.relative(folder.fsPath, editor.document.uri.fsPath).replace(/\\/g, "/");
+    const line = (editor) => editor.document.lineAt(editor.selection.active.line).text.trim();
+    let editor = await opened({ kind: "node", id: "api" });
+    assert.strictEqual(rel(editor), "services/api/app/routes.py");
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    // shop.yaml's second connection is gateway → api.
+    editor = await opened({ kind: "edge", index: 1 });
+    assert.strictEqual(rel(editor), "infra/gateway/nginx.conf");
+    assert.strictEqual(line(editor), "upstream up_api {");
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    editor = await opened({ kind: "node", id: "db" });
+    assert.deepStrictEqual([rel(editor), line(editor)], ["docker-compose.yml", "db:"]);
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+  });
   await check("webview ops message edits the document through the host handler", async () => {
     const api = ext.exports;
     const doc = await vscode.workspace.openTextDocument(systemUri);
