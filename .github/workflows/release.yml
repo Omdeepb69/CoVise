@@ -1,0 +1,86 @@
+# Publishes a GitHub release with covise.vsix whenever the extension's version changes.
+#
+# To release a new version: change "version" in packages/extension/package.json (for example
+# 0.1.0 -> 0.2.0), commit and push to main. This workflow then checks the code, builds the
+# extension, tags the commit v<version> and publishes the release with covise.vsix attached.
+# A version that already has a release is skipped, so other pushes never release twice.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/extension/package.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          version="$(node -p "require('./packages/extension/package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released: nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Releasing v$version."
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.release == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      # The code-analysis tests run the analyzer through uv and through a Python with libcst.
+      - uses: actions/setup-python@v5
+        if: steps.version.outputs.release == 'true'
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        if: steps.version.outputs.release == 'true'
+      - name: Install libcst
+        if: steps.version.outputs.release == 'true'
+        run: python3 -m pip install libcst==1.8.6
+
+      - name: Install dependencies
+        if: steps.version.outputs.release == 'true'
+        run: npm ci
+
+      - name: Typecheck
+        if: steps.version.outputs.release == 'true'
+        run: npm run typecheck
+
+      - name: Unit tests
+        if: steps.version.outputs.release == 'true'
+        run: npm test
+
+      - name: Build covise.vsix
+        if: steps.version.outputs.release == 'true'
+        run: npm run package
+
+      - name: Publish the release
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" covise.vsix \
+            --target "$GITHUB_SHA" \
+            --title "Covise $VERSION" \
+            --generate-notes \
+            --notes "Install: download covise.vsix below, then run \`code --install-extension covise.vsix\` (or in VS Code: Extensions view → ⋯ → Install from VSIX…)."

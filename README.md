@@ -351,6 +351,22 @@ npm run dev:webview      # canvas in a browser: http://localhost:5199/harness.ht
 Tests run against real Docker stacks, a real VS Code and a real browser, not mocks. Each item on
 the [roadmap](ROADMAP.md) says how it was verified.
 
+### Releasing a new version
+
+Releases are automatic:
+1. Change `"version"` in `packages/extension/package.json`, for example from `0.1.0` to `0.2.0`.
+2. Commit and push to `main`.
+
+The [release workflow](.github/workflows/release.yml) then:
+1. typechecks and runs the unit tests;
+2. builds `covise.vsix`;
+3. tags the commit `v0.2.0`;
+4. publishes a GitHub release with the file attached and notes listing the changes since the last
+   release.
+
+A version that already has a release is skipped. You can also run the workflow by hand from the
+repository's **Actions** tab.
+
 ### Repository layout
 
 ```
