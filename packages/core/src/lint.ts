@@ -121,13 +121,22 @@ const duplicateRoutes: Rule = (system) => {
 const connectionBudget: Rule = (system) => {
   const out: Diagnostic[] = [];
   for (const db of system.nodes.filter((n) => n.manifest.serves.includes("sql"))) {
-    const max = numeric(db, "maxConnections", 100);
+    // A pooler is limited by the client connections it accepts; a database by max_connections.
+    const pooler = db.type === "pgbouncer";
+    const max = pooler ? numeric(db, "maxClientConnections", 1000) : numeric(db, "maxConnections", 100);
     const parts: string[] = [];
     let total = 0;
     for (const edge of system.edges) {
       if (edge.to !== db.id || edge.protocol !== "sql") continue;
       const client = system.nodes.find((n) => n.id === edge.from);
       if (!client) continue;
+      if (client.type === "pgbouncer") {
+        // PgBouncer opens only its own pool to the database, however many clients it has.
+        const pooled = numeric(client, "poolSize", 20);
+        total += pooled;
+        parts.push(`${client.id}: ${pooled} pooled connections, shared by its clients`);
+        continue;
+      }
       const processes = processCount(client);
       const pool = edge.config.poolSize;
       const overflow = pool;
@@ -138,19 +147,31 @@ const connectionBudget: Rule = (system) => {
       out.push({
         code: "connection-budget",
         severity: total > max ? "error" : "warning",
-        message: `${db.id} may need ${total} connections but allows ${max}.`,
+        message: `${db.id} may need ${total} ${pooler ? "client " : ""}connections but allows ${max}.`,
         target: { kind: "node", id: db.id },
-        explain: `${parts.join("; ")}. Each process keeps its own pool, so scaling replicas multiplies connections. Lower pool sizes, raise max_connections, or put PgBouncer in front.`,
+        explain: pooler
+          ? `${parts.join("; ")}. Raise its max client connections: client connections to PgBouncer are cheap.`
+          : `${parts.join("; ")}. Each process keeps its own pool, so scaling replicas multiplies connections. Lower pool sizes, raise max_connections, or put PgBouncer in front.`,
       });
     }
   }
   return out;
 };
 
+/** The blocks that use a database, through any PgBouncer in front of it. */
+function sqlClients(system: NormalizedSystem, id: string, seen = new Set<string>()): string[] {
+  if (seen.has(id)) return [];
+  seen.add(id);
+  return system.edges
+    .filter((e) => e.to === id && e.protocol === "sql")
+    .flatMap((e) => (system.nodes.find((n) => n.id === e.from)?.type === "pgbouncer" ? sqlClients(system, e.from, seen) : [e.from]));
+}
+
 const sharedDatabase: Rule = (system) => {
   const out: Diagnostic[] = [];
-  for (const db of system.nodes.filter((n) => n.manifest.serves.includes("sql"))) {
-    const clients = [...new Set(system.edges.filter((e) => e.to === db.id && e.protocol === "sql").map((e) => e.from))];
+  // Judged at the database: a pooler in front of it is not a separate database.
+  for (const db of system.nodes.filter((n) => n.manifest.serves.includes("sql") && n.type !== "pgbouncer")) {
+    const clients = [...new Set(sqlClients(system, db.id))];
     if (clients.length > 1) {
       out.push({
         code: "shared-database",
@@ -420,7 +441,43 @@ const readModelRules: Rule = (system) => {
   return out;
 };
 
+const poolers: Rule = (system) => {
+  const out: Diagnostic[] = [];
+  for (const p of system.nodes.filter((n) => n.type === "pgbouncer")) {
+    const behind = system.edges.filter((e) => e.from === p.id && e.protocol === "sql");
+    const db = behind[0] ? system.nodes.find((n) => n.id === behind[0]!.to) : undefined;
+    if (!behind.length) {
+      out.push({
+        code: "pooler-without-database",
+        severity: "error",
+        message: `${p.id} has no database behind it.`,
+        target: { kind: "node", id: p.id },
+        explain: "PgBouncer only passes connections on. Connect it to the PostgreSQL block it pools for.",
+      });
+    } else if (behind.length > 1) {
+      out.push({
+        code: "pooler-several-databases",
+        severity: "error",
+        message: `${p.id} is connected to ${behind.length} databases; it pools for one.`,
+        target: { kind: "node", id: p.id },
+        explain: "Clients reach the database through the pooler by its name. Use one PgBouncer per database.",
+      });
+    }
+    if (!system.edges.some((e) => e.to === p.id && e.protocol === "sql")) {
+      out.push({
+        code: "pooler-unused",
+        severity: "warning",
+        message: `Nothing connects to the database through ${p.id}.`,
+        target: { kind: "node", id: p.id },
+        explain: `Connect the services to ${p.id} instead of ${db?.id ?? "the database"}: they then share its ${numeric(p, "poolSize", 20)} database connections.`,
+      });
+    }
+  }
+  return out;
+};
+
 export const RULES: Rule[] = [
+  poolers,
   readModelRules,
   sagaRules,
   webApps,

@@ -289,7 +289,12 @@ export class LiveStore {
         }
       } else if (!isHousekeeping(span)) {
         const flow = outboundFlow(span);
-        if (flow) this.addFlow(flow, span);
+        if (flow) {
+          this.addFlow(flow, span);
+          // PgBouncer sends no telemetry: a query through it also crosses its connection to the database.
+          const onward = this.throughPooler(flow);
+          if (onward) this.addFlow(onward, span);
+        }
       }
 
       const waiting = this.pending.get(span.spanId);
@@ -303,6 +308,13 @@ export class LiveStore {
         this.event(span.end, "dead-letter", "error", `${span.node} gave up on a message from ${channel || "a queue"} and dead-lettered it${span.statusMessage ? `: ${span.statusMessage}` : ""}.`, span.node, span.traceId);
       }
     }
+  }
+
+  /** The pooler → database hop a SQL query to a PgBouncer block also makes. */
+  private throughPooler(flow: Flow): Flow | undefined {
+    if (flow.protocol !== "sql" || this.system?.nodes.find((n) => n.id === flow.to)?.type !== "pgbouncer") return undefined;
+    const next = this.system.edges.find((e) => e.from === flow.to && e.protocol === "sql");
+    return next ? { from: flow.to, to: next.to, protocol: "sql" } : undefined;
   }
 
   /** A server span whose caller is known: count the HTTP hop unless the caller's client span already did. */

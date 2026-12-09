@@ -283,7 +283,7 @@ const NODE_HIDDEN_FIELDS: Record<string, (config: Record<string, unknown>) => st
   ],
 };
 
-type EdgeSource = "gateway" | "web" | "other";
+type EdgeSource = "gateway" | "web" | "pooler" | "other";
 
 const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSource, mode?: string, config?: Record<string, unknown>) => string[]>> = {
   http: (source, _, config) =>
@@ -296,6 +296,8 @@ const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSou
   // Delivery is how a publisher sends; prefetch is how a consumer receives.
   amqp: (_, mode) => (mode === "consume" ? ["delivery"] : ["prefetch"]),
   kafka: (_, mode) => (mode === "consume" ? ["delivery"] : []),
+  // PgBouncer's own pool size is a block setting, and it runs no migrations.
+  sql: (source) => (source === "pooler" ? ["poolSize", "migrations"] : []),
 };
 
 function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
@@ -304,7 +306,7 @@ function EdgeInspector({ edge }: { edge: NormalizedEdge }) {
   const raw = useStore((s) => s.model.edges[edge.index]);
   const source = useStore((s): EdgeSource => {
     const type = s.model.nodes[edge.from]?.type;
-    return type === "nginx" ? "gateway" : type === "nextjs" ? "web" : "other";
+    return type === "nginx" ? "gateway" : type === "nextjs" ? "web" : type === "pgbouncer" ? "pooler" : "other";
   });
   const allDiagnostics = useStore((s) => s.diagnostics);
   const diagnostics: Diagnostic[] = useMemo(() => diagnosticsFor(allDiagnostics, { kind: "edge", index: edge.index }), [allDiagnostics, edge.index]);

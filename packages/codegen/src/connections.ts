@@ -11,6 +11,23 @@ export interface Dependency {
   ident: string;
   pascal: string;
   env: string;
+  /** For SQL through a pooler: the database behind it, whose name and credentials the client uses. */
+  backend?: NormalizedNode;
+}
+
+/** PgBouncer listens here; Postgres on 5432. */
+export const PGBOUNCER_PORT = 6432;
+
+/** The database a SQL connection reaches, through any poolers in front of it. */
+export function sqlBackend(system: NormalizedSystem, node: NormalizedNode): NormalizedNode | undefined {
+  const seen = new Set<string>();
+  let current: NormalizedNode | undefined = node;
+  while (current?.type === "pgbouncer" && !seen.has(current.id)) {
+    seen.add(current.id);
+    const next = system.edges.find((e) => e.from === current!.id && e.protocol === "sql");
+    current = next ? system.nodes.find((n) => n.id === next.to) : undefined;
+  }
+  return current?.type === "pgbouncer" ? undefined : current;
 }
 
 export function dependencies(system: NormalizedSystem, node: NormalizedNode): Dependency[] {
@@ -32,6 +49,7 @@ export function dependencies(system: NormalizedSystem, node: NormalizedNode): De
       ident: pyIdent(target.id),
       pascal: pascal(target.id),
       env: envPrefix(target.id),
+      ...(edge.protocol === "sql" && target.type === "pgbouncer" ? { backend: sqlBackend(system, target) } : {}),
     });
   }
   return [...deps.values()].sort((a, b) => a.target.id.localeCompare(b.target.id));
@@ -46,10 +64,15 @@ function str(node: NormalizedNode, key: string): string {
 export function clientEnv(dep: Dependency): Record<string, string> {
   const { target, env } = dep;
   switch (dep.protocol) {
-    case "sql":
+    case "sql": {
+      // Through PgBouncer: its address, and the database's name and credentials (it passes them on).
+      const db = dep.backend ?? target;
+      if (target.type === "pgbouncer" && !dep.backend) throw new Error(`${target.id} has no database behind it: connect it to a PostgreSQL block`);
+      const port = target.type === "pgbouncer" ? PGBOUNCER_PORT : 5432;
       return {
-        [`${env}_URL`]: `postgresql+asyncpg://${str(target, "user")}:${str(target, "password")}@${target.id}:5432/${str(target, "database")}`,
+        [`${env}_URL`]: `postgresql+asyncpg://${str(db, "user")}:${str(db, "password")}@${target.id}:${port}/${str(db, "database")}`,
       };
+    }
     case "redis":
       return { [`${env}_URL`]: `redis://${target.id}:6379/0` };
     case "amqp":

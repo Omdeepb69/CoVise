@@ -1,6 +1,6 @@
 import { OTEL_COLLECTOR, OTLP_GRPC_PORT } from "./telemetry.js";
 import type { NormalizedNode, NormalizedSystem } from "@covise/core";
-import { S3_PORT, SERVICE_PORT } from "./connections.js";
+import { PGBOUNCER_PORT, S3_PORT, SERVICE_PORT, sqlBackend } from "./connections.js";
 import { GENERATED_HEADER } from "./naming.js";
 import type { BlockOutput, ComposeService } from "./types.js";
 
@@ -362,6 +362,60 @@ ${locations.join("\n\n")}
         volumes: [`./infra/${node.id}/nginx.conf:/etc/nginx/nginx.conf:ro`],
         depends_on: Object.keys(dependsOn).length ? dependsOn : undefined,
         healthcheck: { test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"], interval: "5s", timeout: "3s", retries: 10 },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+/** The PgBouncer image: pinned, it reads the generated pgbouncer.ini and userlist.txt. */
+export const PGBOUNCER_IMAGE = "edoburu/pgbouncer:v1.24.1-p1";
+
+export function pgbouncerBlock(system: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const next = system.edges.find((e) => e.from === node.id && e.protocol === "sql");
+  const upstream = next ? system.nodes.find((n) => n.id === next.to) : undefined;
+  const db = sqlBackend(system, node);
+  // Lint reports a pooler without a database; there is nothing to run until it has one.
+  if (!upstream || !db) return { services: {}, files: [] };
+  const user = c<string>(db, "user");
+  const port = upstream.type === "pgbouncer" ? PGBOUNCER_PORT : 5432;
+  const ini = `; ${GENERATED_HEADER}
+; PgBouncer for ${node.id}: clients connect here, and share ${c<number>(node, "poolSize")} connections to ${upstream.id}.
+[databases]
+* = host=${upstream.id} port=${port}
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = ${PGBOUNCER_PORT}
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = ${c<string>(node, "poolMode")}
+default_pool_size = ${c<number>(node, "poolSize")}
+max_client_conn = ${c<number>(node, "maxClientConnections")}
+; asyncpg prepares every statement: PgBouncer tracks them per client in transaction mode.
+max_prepared_statements = 200
+; Sent by some drivers at connect; harmless to ignore.
+ignore_startup_parameters = extra_float_digits,options
+admin_users = ${user}
+stats_users = ${user}
+log_connections = 0
+log_disconnections = 0
+`;
+  const userlist = `"${user}" "${c<string>(db, "password").replace(/"/g, '""')}"\n`;
+  return {
+    files: [
+      { path: `infra/${node.id}/pgbouncer.ini`, content: ini, owner: "generated" },
+      { path: `infra/${node.id}/userlist.txt`, content: userlist, owner: "generated" },
+    ],
+    services: {
+      [node.id]: {
+        image: PGBOUNCER_IMAGE,
+        command: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"],
+        volumes: [`./infra/${node.id}/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro`, `./infra/${node.id}/userlist.txt:/etc/pgbouncer/userlist.txt:ro`],
+        depends_on: { [upstream.id]: { condition: "service_healthy" } },
+        healthcheck: { test: ["CMD-SHELL", `pg_isready -h 127.0.0.1 -p ${PGBOUNCER_PORT} || exit 1`], interval: "5s", timeout: "3s", retries: 20 },
         restart: "unless-stopped",
         labels: labels(node),
         deploy: limit(node),

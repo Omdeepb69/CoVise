@@ -1,6 +1,6 @@
 import { lint, normalize, type BlockRegistry, type Diagnostic, type NormalizedNode, type NormalizedSystem, type SystemModel } from "@covise/core";
 import { stringify } from "yaml";
-import { kafkaBlock, nginxBlock, objectStorageBlock, postgresBlock, rabbitmqBlock, redisBlock } from "./infra.js";
+import { kafkaBlock, nginxBlock, objectStorageBlock, pgbouncerBlock, postgresBlock, rabbitmqBlock, redisBlock } from "./infra.js";
 import { GENERATED_HEADER } from "./naming.js";
 import { externalApiBlock } from "./external.js";
 import { pythonBlock } from "./python/index.js";
@@ -47,6 +47,7 @@ export const GENERATORS: Record<string, BlockGenerator> = {
   saga: (s, n) => pythonBlock(s, n, "saga"),
   "read-model": (s, n) => pythonBlock(s, n, "projection"),
   postgres: postgresBlock,
+  pgbouncer: pgbouncerBlock,
   redis: redisBlock,
   rabbitmq: rabbitmqBlock,
   kafka: kafkaBlock,

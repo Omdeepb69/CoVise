@@ -287,6 +287,35 @@ describe("writeFiles", () => {
     expect(report.removed).toEqual(["infra/files/s3.json"]);
   });
 
+  it("puts PgBouncer between services and Postgres: clients use its address with the database's credentials", () => {
+    const m = parseSystem(`version: 1
+name: pooled
+nodes:
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: pgbouncer, config: { poolSize: 8, poolMode: transaction } }
+  pg: { type: postgres, config: { user: shop, password: "s3cret-pass", database: orders } }
+edges:
+  - { from: api, to: db }
+  - { from: db, to: pg }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
+    expect(compose.services.api.environment.DB_URL).toBe("postgresql+asyncpg://shop:s3cret-pass@db:6432/orders");
+    expect(compose.services.api.depends_on.db).toEqual({ condition: "service_healthy" });
+    expect(compose.services.db.image).toMatch(/^edoburu\/pgbouncer:v1\.24/);
+    expect(compose.services.db.depends_on).toEqual({ pg: { condition: "service_healthy" } });
+    // The config is mounted, so a changed setting recreates the container.
+    expect(compose.services.db.labels["dev.covise.config"]).toMatch(/^[0-9a-f]{14}$/);
+    const ini = out.files.find((f) => f.path === "infra/db/pgbouncer.ini")!.content;
+    expect(ini).toContain("* = host=pg port=5432");
+    expect(ini).toContain("pool_mode = transaction");
+    expect(ini).toContain("default_pool_size = 8");
+    expect(out.files.find((f) => f.path === "infra/db/userlist.txt")!.content).toBe('"shop" "s3cret-pass"\n');
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

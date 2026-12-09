@@ -176,6 +176,42 @@ describe("live store", () => {
     void store;
   });
 
+  it("shows a query through PgBouncer on the pooler's connection to the database too", () => {
+    const p = parseSystem(`version: 1
+name: pooled
+nodes:
+  api: { type: fastapi-service }
+  db: { type: pgbouncer }
+  pg: { type: postgres }
+edges:
+  - { from: api, to: db }
+  - { from: db, to: pg }
+layout: {}
+`);
+    if (!p.ok) throw new Error(p.error);
+    const pooled = normalize(p.model, registry);
+    const store = new LiveStore({ windowSec: 60 }, 0);
+    store.setSystem(pooled);
+    store.running = true;
+    const query = (i: number): Span => ({
+      traceId: `q${i}`.padEnd(32, "0"),
+      spanId: `p${i}`.padEnd(16, "0"),
+      node: "api",
+      name: "SELECT app",
+      kind: "client",
+      start: 1000 + i,
+      end: 1004 + i,
+      error: false,
+      attributes: { "db.system": "postgresql", "server.address": "db" },
+    });
+    store.ingestSpans(Array.from({ length: 12 }, (_, i) => query(i)), 2000);
+    const snap = store.snapshot(2000);
+    const at = (from: string, to: string) => snap.edges[edgeKey(pooled.edges.find((e) => e.from === from && e.to === to)!.index)]?.count;
+    expect(at("api", "db")).toBe(12);
+    expect(at("db", "pg")).toBe(12);
+    expect(snap.undeclared).toEqual([]);
+  });
+
   it("judges a real third-party API by its calls: summed traffic, health from the failure rate", () => {
     const store = new LiveStore({ windowSec: 60 }, 0);
     store.setSystem(system);

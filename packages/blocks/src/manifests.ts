@@ -225,6 +225,63 @@ export const postgres = {
   },
 } satisfies BlockManifest;
 
+export const pgbouncer = {
+  type: "pgbouncer",
+  label: "PgBouncer",
+  category: "database",
+  icon: "database",
+  defaultId: "pooler",
+  technology: "PgBouncer 1.24",
+  description: "Connection pooler in front of PostgreSQL: many client connections share a few database connections.",
+  serves: ["sql"],
+  calls: ["sql"],
+  config: z.object({
+    poolMode: z
+      .enum(["transaction", "session"])
+      .default("transaction")
+      .meta({
+        title: "Pool mode",
+        description:
+          "transaction: a database connection is lent for one transaction, then returned (the point of a pooler). session: lent until the client disconnects, which only caps connections and supports session state such as LISTEN, advisory locks and SET.",
+      }),
+    poolSize: z
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .default(20)
+      .meta({ title: "Database connections", description: "default_pool_size: connections PgBouncer opens to the database, shared by every client. This is what counts against max_connections." }),
+    maxClientConnections: z
+      .number()
+      .int()
+      .min(10)
+      .max(100_000)
+      .default(1000)
+      .meta({ title: "Max client connections", description: "max_client_conn: client connections PgBouncer accepts. Clients are cheap here: a few KB each, not a database process." }),
+    memoryMb: memoryMb(64),
+  }),
+  learn: {
+    summary:
+      "Every Postgres connection is a server process using several MB, so a database allows a few hundred at most. PgBouncer accepts thousands of client connections and runs them over a small pool of real ones: in transaction mode a database connection is busy only while a transaction runs.",
+    useWhen: [
+      "replicas × processes × pool size is more than the database allows",
+      "Many short transactions from many processes or serverless functions",
+      "You keep raising max_connections and the database slows down",
+    ],
+    avoidWhen: [
+      "One or two services with small pools: it is one more moving part",
+      "Code that relies on session state across transactions (SET, LISTEN/NOTIFY, session advisory locks, temporary tables) in transaction mode",
+    ],
+    pitfalls: [
+      "Transaction mode changes what a session is: SET and advisory locks leak to whoever gets the connection next. Use SET LOCAL and transaction-level locks",
+      "Its pool is the real limit: clients past it wait in PgBouncer's queue, which shows as slow queries, not as errors",
+      "It is a single process on one core: at very high rates run several behind a load balancer",
+    ],
+    scaling:
+      "One PgBouncer handles tens of thousands of transactions per second on one core. Size its pool for the database (roughly cores × 2 to 4), not for the clients.",
+  },
+} satisfies BlockManifest;
+
 export const redis = {
   type: "redis",
   label: "Redis",
@@ -601,4 +658,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];

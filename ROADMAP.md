@@ -50,7 +50,8 @@ Verified by: `npm test` (live store, OTLP parsing and span mapping against captu
 ## Phase 5: Cloud and catalog
 
 - [ ] Terraform for AWS (ECS Fargate, RDS, ElastiCache, Amazon MQ, MSK, S3, ALB), edges become security group rules, translation report, cost estimate
-- [ ] Catalog to about 40 blocks: Traefik, Envoy, Kong, gRPC, WebSocket, GraphQL, MySQL, MongoDB, Cassandra, ClickHouse, OpenSearch, Qdrant, NATS, SQS/SNS, Keycloak, Vault, Debezium, Temporal, PgBouncer, read replicas
+- [ ] Catalog to about 40 blocks: Traefik, Envoy, Kong, gRPC, WebSocket, GraphQL, MySQL, MongoDB, Cassandra, ClickHouse, OpenSearch, Qdrant, NATS, SQS/SNS, Keycloak, Vault, Debezium, Temporal, read replicas
+- [x] PgBouncer block (`pgbouncer`): a pooler between services and PostgreSQL, transaction or session mode, generated `pgbouncer.ini`; clients reach it with the database's name and credentials, and the connection budget, shared-database and pooler checks see through it; the live view shows queries on both hops. Verified by `npm run e2e:pooler`: the tutorial system with the pooler in front of Postgres (code unchanged), migrations and the worker through it, 150 req/s without errors, 11 client connections sharing 8 database connections
 - [x] Third-party API block (`external-api`): local mock with latency, failures and rate limits, or a real URL with the key read from `.env`; failures become 502/503/504 at the caller; health judged by calls; Run refuses with a clear message when a key is missing
 - [x] Transactional outbox: `delivery: outbox` on RabbitMQ and Kafka publish connections (from services and workers); verified with RabbitMQ stopped while items are created: all delivered on its return, none lost or duplicated
 - [x] Idempotency keys (FastAPI service option): the key is written in the route's own transaction; verified with 10 concurrent same-key POSTs (one item), replay, 422 on reuse, and routes that fail after or before committing

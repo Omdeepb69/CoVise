@@ -129,6 +129,28 @@ edges:
     expect(d?.message).toContain("400 connections");
   });
 
+  it("counts PgBouncer's pool, not its clients, against the database, and reports a pooler without a database", () => {
+    const yaml = (extra: string) => `version: 1
+name: pooled
+nodes:
+  api: { type: fastapi-service, config: { replicas: 20, processes: 4 } }
+  db: { type: pgbouncer, config: { poolSize: 30 } }
+  pg: { type: postgres, config: { maxConnections: 100 } }
+edges:
+  - { from: api, to: db, config: { poolSize: 10 } }
+${extra}layout: {}
+`;
+    const m = parseSystem(yaml("  - { from: db, to: pg }\n"));
+    if (!m.ok) throw new Error(m.error);
+    const found = lint(normalize(m.model, registry));
+    // 20 × 4 × (10 + 10) = 1600 client connections: over PgBouncer's default 1000, but the database sees 30.
+    expect(found.find((d) => d.code === "connection-budget" && d.target.kind === "node" && d.target.id === "db")?.message).toBe("db may need 1600 client connections but allows 1000.");
+    expect(found.some((d) => d.code === "connection-budget" && d.target.kind === "node" && d.target.id === "pg")).toBe(false);
+    const lonely = parseSystem(yaml(""));
+    if (!lonely.ok) throw new Error(lonely.error);
+    expect(lint(normalize(lonely.model, registry)).some((d) => d.code === "pooler-without-database" && d.severity === "error")).toBe(true);
+  });
+
   it("detects synchronous call cycles", () => {
     const m = model(`version: 1
 nodes:
