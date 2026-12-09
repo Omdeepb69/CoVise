@@ -104,6 +104,15 @@ async def get_note(note_id: str, docs: DocsDb) -> dict[str, Any]:
     seen = await traffic();
   }
   check("the live view shows api's queries on api → docs", seen > 0, String(seen));
+  // The database's own gauges, scraped by the collector.
+  let gauges = "";
+  for (let i = 0; i < 20 && !(gauges.includes("Connections") && gauges.includes("Cache hits")); i++) {
+    for (let j = 0; j < 5; j++) await fetch(base);
+    await wait(2000);
+    gauges = JSON.stringify(((await call("get_live_metrics", { block: "docs" })) as { nodes?: { id: string; gauges?: unknown }[] }).nodes?.find((n) => n.id === "docs")?.gauges ?? []);
+  }
+  check("the live view shows docs's connections and cache hits", gauges.includes("Connections") && gauges.includes("Cache hits"), gauges);
+  log("gauges", gauges);
 } catch (e) {
   fails.push(String(e));
   log("ERROR", String(e));

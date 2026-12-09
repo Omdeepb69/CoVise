@@ -73,6 +73,30 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
         },
       };
     }
+    case "mysql":
+      return {
+        name: `mysql/${node.id}`,
+        config: {
+          endpoint: `${node.id}:3306`,
+          username: c<string>(node, "user"),
+          password: c<string>(node, "password"),
+          collection_interval: "5s",
+          initial_delay: "5s",
+          tls: { insecure: true },
+        },
+      };
+    case "mongodb":
+      return {
+        name: `mongodb/${node.id}`,
+        config: {
+          hosts: [{ endpoint: `${node.id}:27017` }],
+          username: c<string>(node, "user"),
+          password: c<string>(node, "password"),
+          collection_interval: "5s",
+          initial_delay: "5s",
+          tls: { insecure: true },
+        },
+      };
     case "redis":
       return { name: `redis/${node.id}`, config: { endpoint: `${node.id}:6379`, collection_interval: "2s" } };
     default:

@@ -92,6 +92,10 @@ const KEPT_METRICS = new Set([
   "postgresql.backends",
   "postgresql.connection.max",
   "postgresql.wal.lag",
+  "mysql.threads",
+  "mysql.buffer_pool.operations",
+  "mongodb.connection.count",
+  "mongodb.cache.operations",
   "postgresql.replication.data_delay",
   "redis.memory.used",
   "redis.clients.connected",
@@ -397,9 +401,10 @@ export class LiveStore {
   }
 
   /** Change of a cumulative counter over the last `seconds`. */
-  private deltaAt(node: string, name: string, at: number, seconds: number): number | undefined {
+  private deltaAt(node: string, name: string, at: number, seconds: number, where?: Record<string, string>): number | undefined {
     let total: number | undefined;
     for (const s of this.valuesAt(node, name, at)) {
+      if (where && Object.entries(where).some(([k, v]) => s.attributes[k] !== v)) continue;
       const since = at - seconds * 1000;
       let base: number | undefined;
       for (const p of s.points) {
@@ -484,6 +489,53 @@ export class LiveStore {
           value: `${backends} / ${max}`,
           level: used >= 0.95 ? "error" : used >= 0.8 ? "warn" : "ok",
           hint: "Open connections against max_connections. Every replica's pool counts.",
+        });
+      }
+    }
+    if (n?.type === "mysql") {
+      const connected = this.valuesAt(node, "mysql.threads", at).find((v) => v.attributes.kind === "connected")?.value;
+      const max = Number(n.config.maxConnections ?? 151);
+      if (connected !== undefined) {
+        const used = connected / max;
+        gauges.push({
+          label: "Connections",
+          value: `${connected} / ${max}`,
+          level: used >= 0.95 ? "error" : used >= 0.8 ? "warn" : "ok",
+          hint: "Open connections against max_connections. Every replica's pool counts.",
+        });
+      }
+      // InnoDB's buffer pool: logical reads, and those that had to go to disk.
+      const requests = this.deltaAt(node, "mysql.buffer_pool.operations", at, 30, { operation: "read_requests" });
+      const disk = this.deltaAt(node, "mysql.buffer_pool.operations", at, 30, { operation: "reads" });
+      if (requests && disk !== undefined) {
+        const ratio = Math.max(0, 1 - disk / requests);
+        gauges.push({
+          label: "Buffer pool hits",
+          value: `${(ratio * 100).toFixed(1)}%`,
+          level: ratio < 0.9 ? "warn" : "ok",
+          hint: `Page reads served from memory in the last 30s (${disk} of ${requests} went to disk). Low means the working set does not fit the buffer pool.`,
+        });
+      }
+    }
+    if (n?.type === "mongodb") {
+      // Reported once per database, with the same server-wide value.
+      const current = this.valuesAt(node, "mongodb.connection.count", at).filter((v) => v.attributes.type === "current");
+      if (current.length) {
+        gauges.push({
+          label: "Connections",
+          value: String(Math.max(...current.map((v) => v.value))),
+          hint: "Open client connections: every replica's pool, plus monitoring connections the driver keeps.",
+        });
+      }
+      const hits = this.deltaAt(node, "mongodb.cache.operations", at, 30, { type: "hit" });
+      const misses = this.deltaAt(node, "mongodb.cache.operations", at, 30, { type: "miss" });
+      if (hits !== undefined && misses !== undefined && hits + misses > 0) {
+        const ratio = hits / (hits + misses);
+        gauges.push({
+          label: "Cache hits",
+          value: `${(ratio * 100).toFixed(1)}%`,
+          level: ratio < 0.9 ? "warn" : "ok",
+          hint: `WiredTiger cache reads served from memory in the last 30s (${misses} of ${hits + misses} read from disk).`,
         });
       }
     }

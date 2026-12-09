@@ -79,6 +79,15 @@ try {
     seen = !!m.connections?.some((c) => c.from === "api" && c.to === "db" && (c.count ?? 0) > 0);
   }
   check("the live view shows api's queries on the api → db connection", seen, "");
+  // The database's own gauges, scraped by the collector.
+  let gauges = "";
+  for (let i = 0; i < 20 && !(gauges.includes("Connections") && gauges.includes("Buffer pool hits")); i++) {
+    for (let j = 0; j < 5; j++) await fetch(base);
+    await wait(2000);
+    gauges = JSON.stringify(((await call("get_live_metrics", { block: "db" })) as { nodes?: { id: string; gauges?: unknown }[] }).nodes?.find((n) => n.id === "db")?.gauges ?? []);
+  }
+  check("the live view shows db's connections and buffer pool hits", gauges.includes("Connections") && gauges.includes("Buffer pool hits"), gauges);
+  log("gauges", gauges);
 } catch (e) {
   fails.push(String(e));
   log("ERROR", String(e));
