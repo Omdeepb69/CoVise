@@ -526,7 +526,48 @@ const replicas: Rule = (system) => {
   return out;
 };
 
+/** Covise features whose generated code relies on PostgreSQL (JSONB, ON CONFLICT, SKIP LOCKED). */
+const postgresOnly: Rule = (system) => {
+  const out: Diagnostic[] = [];
+  for (const node of system.nodes) {
+    const db = system.edges
+      .filter((e) => e.from === node.id && e.protocol === "sql" && e.config.migrations)
+      .map((e) => system.nodes.find((n) => n.id === e.to))
+      .find((n) => n?.type === "mysql");
+    if (!db) continue;
+    const features = [
+      node.type === "saga" && "a saga orchestrator keeps its state",
+      node.type === "read-model" && "a read model keeps its offsets",
+      node.config.idempotencyKeys === true && "idempotency keys are stored",
+      system.edges.some((e) => e.from === node.id && (e.protocol === "amqp" || e.protocol === "kafka") && e.config.delivery === "outbox") && "the outbox is kept",
+    ].filter((f): f is string => typeof f === "string");
+    for (const feature of features) {
+      out.push({
+        code: "needs-postgres",
+        severity: "error",
+        message: `${node.id} uses MySQL (${db.id}), but ${feature} with PostgreSQL features.`,
+        target: { kind: "node", id: node.id },
+        explain: "Covise generates this with JSONB, INSERT ... ON CONFLICT and FOR UPDATE SKIP LOCKED, which MySQL does not have. Connect it to a PostgreSQL block, or turn the feature off.",
+      });
+    }
+  }
+  for (const relay of system.nodes.filter((n) => n.type === "pgbouncer" || n.type === "postgres-replica")) {
+    for (const e of system.edges.filter((x) => x.from === relay.id && x.protocol === "sql")) {
+      if (system.nodes.find((n) => n.id === e.to)?.type !== "mysql") continue;
+      out.push({
+        code: "needs-postgres",
+        severity: "error",
+        message: `${relay.id} is a ${relay.manifest.label} and cannot work with MySQL (${e.to}).`,
+        target: { kind: "edge", index: e.index },
+        explain: "PgBouncer and PostgreSQL replicas speak the PostgreSQL protocol. MySQL has its own replicas and poolers (ProxySQL).",
+      });
+    }
+  }
+  return out;
+};
+
 export const RULES: Rule[] = [
+  postgresOnly,
   poolers,
   replicas,
   readModelRules,

@@ -355,6 +355,36 @@ layout: {}
     expect(generate(plain.model, registry).files.some((f) => f.path.endsWith("pg_hba.conf"))).toBe(false);
   });
 
+  it("generates MySQL with its own driver, and keeps services that use PostgreSQL on asyncpg", () => {
+    const m = parseSystem(`version: 1
+name: two
+nodes:
+  api: { type: fastapi-service }
+  billing: { type: fastapi-service }
+  db: { type: mysql, config: { maxConnections: 300, bufferPoolMb: 256 } }
+  pg: { type: postgres }
+edges:
+  - { from: api, to: db }
+  - { from: billing, to: pg }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
+    expect(compose.services.api.environment.DB_URL).toBe("mysql+aiomysql://app:app-dev-password@db:3306/app?charset=utf8mb4");
+    expect(compose.services.db.image).toBe("mysql:8.4");
+    expect(compose.services.db.command).toEqual(expect.arrayContaining(["--max-connections=300", "--innodb-buffer-pool-size=256M"]));
+    expect(out.files.find((f) => f.path === "infra/db/init.sql")!.content).toContain("GRANT ALL PRIVILEGES ON *.* TO 'app'@'%'");
+    const reqs = (id: string) => out.files.find((f) => f.path === `services/${id}/gen/requirements.txt`)!.content;
+    expect(reqs("api")).toContain("aiomysql");
+    expect(reqs("api")).not.toContain("asyncpg");
+    expect(reqs("billing")).toContain("asyncpg");
+    expect(reqs("billing")).not.toContain("aiomysql");
+    // Migrations create the service's schema quoted the way its database quotes names.
+    expect(out.files.find((f) => f.path === "services/api/migrations/env.py")!.content).toContain("identifier_preparer.quote_schema(SCHEMA)");
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

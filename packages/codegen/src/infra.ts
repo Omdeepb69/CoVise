@@ -488,3 +488,49 @@ exec postgres -c hot_standby=on -c hot_standby_feedback=on -c max_connections=${
     },
   };
 }
+
+export const MYSQL_IMAGE = "mysql:8.4";
+
+export function mysqlBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const user = c<string>(node, "user");
+  const password = c<string>(node, "password");
+  // Each service keeps its tables in its own database (MySQL's schema), which its migrations create.
+  const init = `-- ${GENERATED_HEADER}
+-- Runs once, when the data volume is new. Lets the app user create each service's own database.
+GRANT ALL PRIVILEGES ON *.* TO '${user}'@'%';
+FLUSH PRIVILEGES;
+`;
+  return {
+    volumes: [`${node.id}-data`],
+    files: [{ path: `infra/${node.id}/init.sql`, content: init, owner: "generated" }],
+    services: {
+      [node.id]: {
+        image: MYSQL_IMAGE,
+        environment: {
+          MYSQL_DATABASE: c<string>(node, "database"),
+          MYSQL_USER: user,
+          MYSQL_PASSWORD: password,
+          // Local development only, like every password here.
+          MYSQL_ROOT_PASSWORD: password,
+        },
+        command: [
+          `--max-connections=${c<number>(node, "maxConnections")}`,
+          `--innodb-buffer-pool-size=${c<number>(node, "bufferPoolMb")}M`,
+          "--slow-query-log=1",
+          "--long-query-time=0.25",
+        ],
+        volumes: [`${node.id}-data:/var/lib/mysql`, `./infra/${node.id}/init.sql:/docker-entrypoint-initdb.d/covise.sql:ro`],
+        healthcheck: {
+          test: ["CMD-SHELL", `mysqladmin ping -h 127.0.0.1 -u ${user} -p"$$MYSQL_PASSWORD" --silent`],
+          interval: "5s",
+          timeout: "5s",
+          retries: 30,
+          start_period: "30s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}

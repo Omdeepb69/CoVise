@@ -225,6 +225,57 @@ export const postgres = {
   },
 } satisfies BlockManifest;
 
+export const mysql = {
+  type: "mysql",
+  label: "MySQL",
+  category: "database",
+  icon: "database",
+  defaultId: "db",
+  technology: "MySQL 8.4",
+  description: "Relational database with transactions and indexes, the other common choice for business data.",
+  serves: ["sql"],
+  calls: [],
+  config: z.object({
+    database: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "Database name" }),
+    user: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "User" }),
+    password: z
+      .string()
+      .min(8)
+      .default("app-dev-password")
+      .meta({ title: "Password", description: "Local development only. Deployments read it from a secrets manager.", group: "advanced" }),
+    maxConnections: z
+      .number()
+      .int()
+      .min(10)
+      .max(10_000)
+      .default(151)
+      .meta({ title: "max_connections", description: "MySQL runs a thread per connection: cheaper than a Postgres process, still not free." }),
+    bufferPoolMb: z
+      .number()
+      .int()
+      .min(16)
+      .max(16_384)
+      .default(128)
+      .meta({ title: "InnoDB buffer pool (MB)", description: "innodb_buffer_pool_size: MySQL's page cache. Typically 50-75% of a dedicated machine's memory.", group: "advanced" }),
+    memoryMb: memoryMb(768, 256),
+  }),
+  learn: {
+    summary:
+      "MySQL with InnoDB gives transactions, row locks and a clustered primary key: rows are stored in key order, so lookups and range scans by primary key are fast. Each service gets its own database (MySQL's word for a schema).",
+    useWhen: ["Your team or platform already runs MySQL", "Read-heavy web workloads with simple queries", "You want mature replication and managed offerings everywhere"],
+    avoidWhen: [
+      "You need Postgres features: JSONB indexes, rich types, ON CONFLICT, SKIP LOCKED queues (Covise's outbox, sagas, read models and idempotency keys use them)",
+      "Complex analytical queries: its planner is simpler than Postgres's",
+    ],
+    pitfalls: [
+      "The default isolation is REPEATABLE READ with gap locks: concurrent inserts into a range can deadlock. Retry deadlocked transactions",
+      "A random UUID primary key scatters inserts across the clustered index and slows writes; prefer an increasing key",
+      "utf8 means 3-byte UTF-8 in MySQL: use utf8mb4 (the 8.x default) for emoji and all of Unicode",
+    ],
+    scaling: "Scale reads with replicas, writes vertically, then by sharding (Vitess). One well-tuned primary handles thousands of transactions per second.",
+  },
+} satisfies BlockManifest;
+
 export const postgresReplica = {
   type: "postgres-replica",
   label: "PostgreSQL read replica",
@@ -704,4 +755,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, mysql, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];

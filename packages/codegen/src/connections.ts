@@ -71,6 +71,9 @@ export function clientEnv(dep: Dependency): Record<string, string> {
   const { target, env } = dep;
   switch (dep.protocol) {
     case "sql": {
+      if (target.type === "mysql") {
+        return { [`${env}_URL`]: `mysql+aiomysql://${str(target, "user")}:${str(target, "password")}@${target.id}:3306/${str(target, "database")}?charset=utf8mb4` };
+      }
       // Through PgBouncer: its address, and the database's name and credentials (it passes them on).
       const db = dep.backend ?? target;
       if (SQL_RELAYS.has(target.type) && !dep.backend) throw new Error(`${target.id} has no PostgreSQL primary behind it: connect it to a PostgreSQL block`);

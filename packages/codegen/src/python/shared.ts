@@ -41,7 +41,13 @@ const has = (ctx: PythonContext, protocol: Dependency["protocol"]) => ctx.deps.s
 export function requirements(ctx: PythonContext): string {
   const reqs = ["pydantic-settings>=2.6,<3", "structlog>=24.4"];
   if (servesHttp(ctx)) reqs.push("fastapi>=0.115,<1", "uvicorn[standard]>=0.32,<1");
-  if (has(ctx, "sql")) reqs.push("sqlalchemy[asyncio]>=2.0.36,<2.1", "asyncpg>=0.30,<1", "alembic>=1.14,<2");
+  if (has(ctx, "sql")) {
+    reqs.push("sqlalchemy[asyncio]>=2.0.36,<2.1", "alembic>=1.14,<2");
+    // The driver per database: asyncpg for PostgreSQL (and PgBouncer, replicas), aiomysql for MySQL.
+    const sql = ctx.deps.filter((d) => d.protocol === "sql");
+    if (sql.some((d) => d.target.type !== "mysql")) reqs.push("asyncpg>=0.30,<1");
+    if (sql.some((d) => d.target.type === "mysql")) reqs.push("aiomysql>=0.2,<1");
+  }
   if (has(ctx, "redis")) reqs.push("redis>=5.2,<7");
   if (has(ctx, "amqp")) reqs.push("aio-pika>=9.5,<10");
   // A read model imports aiokafka even before a topic is connected.
@@ -838,7 +844,8 @@ def run_offline() -> None:
 
 
 def _run(connection: Connection) -> None:
-    connection.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"'))${
+    # Quoted the way this database quotes names: "api" in PostgreSQL, \`api\` in MySQL.
+    connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {connection.dialect.identifier_preparer.quote_schema(SCHEMA)}"))${
       covise.length
         ? `
     # Covise's own tables (${covise.map((t) => t.module).join(", ")}), created here so they never need a

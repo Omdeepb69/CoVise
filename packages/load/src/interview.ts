@@ -117,7 +117,7 @@ const cacheOnReads: RubricItem = {
   },
 };
 
-const durableStore: RubricItem = has("A durable store of record", "Data that must survive restarts lives in a database, not in a cache.", "database", ["postgres"], "database");
+const durableStore: RubricItem = has("A durable store of record", "Data that must survive restarts lives in a database, not in a cache.", "database", ["postgres", "mysql"], "database");
 
 export const QUESTIONS: Question[] = [
   {

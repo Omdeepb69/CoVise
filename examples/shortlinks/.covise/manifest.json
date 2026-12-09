@@ -20,7 +20,7 @@
     "services/api/gen/retry.py": "ef6e7cdf7fdd5d0a224dc7205b9ebfe8b7335f054435fb4f816ed59d5756933f",
     "services/api/gen/settings.py": "0af04b4918cf357b284b907f1ac9bdd9f57f1e139c8340de9f4b744d259d7195",
     "services/api/gen/telemetry.py": "4ee193db6145e2fbbffe9f5a7e65cca6e05fd17c237c459dc75a4aa08d8f8c57",
-    "services/api/migrations/env.py": "4659e33f2c086b8218ce639f0530033e59a4fad81aeb034aa40dde0061f42d8f",
+    "services/api/migrations/env.py": "0662369ca1691e4b88aad83eb6f73c4f8e4579b7db11de8ad453bb42e9937989",
     "services/worker/.dockerignore": "4c22d5b85b91ed5673193ff75f246571f8f629c54e1597609feb0c0a41d395c2",
     "services/worker/Dockerfile": "f51740bc68e4c334ef61403d46216b0a64140f2a3d16b57cd1c0d2671ace0b2d",
     "services/worker/gen/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
@@ -35,7 +35,7 @@
     "services/worker/gen/retry.py": "ef6e7cdf7fdd5d0a224dc7205b9ebfe8b7335f054435fb4f816ed59d5756933f",
     "services/worker/gen/settings.py": "2abaa2226102561c1cb3e449b904ce899653893a0718f8b92320616c8b602b6d",
     "services/worker/gen/telemetry.py": "f7f8e76e552f95da187cbbb7470934a8b4d62f1c4a1094cef90ae98e12dca574",
-    "services/worker/migrations/env.py": "e31e84d1dcf12a4926a83f0d975d0d0837c0f68995f391e8e7a3a039f65ba3a5"
+    "services/worker/migrations/env.py": "4be97b4798cf9e5ee4e583bd96ce22218fe3df79e0d1bef052e549fae5ba872d"
   },
   "scaffolded": [
     ".gitignore",

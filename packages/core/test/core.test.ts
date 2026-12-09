@@ -129,6 +129,32 @@ edges:
     expect(d?.message).toContain("400 connections");
   });
 
+  it("refuses PostgreSQL-only features and relays on MySQL", () => {
+    const m = parseSystem(`version: 1
+name: my
+nodes:
+  api: { type: fastapi-service, config: { idempotencyKeys: true } }
+  db: { type: mysql }
+  pooler: { type: pgbouncer }
+  mq: { type: rabbitmq }
+  worker: { type: worker }
+edges:
+  - { from: api, to: db }
+  - { from: api, to: mq, config: { queue: tasks, delivery: outbox } }
+  - { from: worker, to: mq, config: { mode: consume, queue: tasks } }
+  - { from: pooler, to: db }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const found = lint(normalize(m.model, registry)).filter((d) => d.code === "needs-postgres");
+    expect(found.map((d) => d.message)).toEqual([
+      "api uses MySQL (db), but idempotency keys are stored with PostgreSQL features.",
+      "api uses MySQL (db), but the outbox is kept with PostgreSQL features.",
+      "pooler is a PgBouncer and cannot work with MySQL (db).",
+    ]);
+    expect(found.every((d) => d.severity === "error")).toBe(true);
+  });
+
   it("checks read replicas: one primary, a writable database beside them, and replication not counted as clients", () => {
     const lintOf = (yaml: string) => {
       const m = parseSystem(yaml);

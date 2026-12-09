@@ -40,7 +40,7 @@ export function protocolOfAttributes(a: Span["attributes"]): Protocol | undefine
   if (messaging === "rabbitmq") return "amqp";
   const db = a["db.system.name"] ?? a["db.system"];
   if (db === "redis") return "redis";
-  if (db === "postgresql") return "sql";
+  if (db === "postgresql" || db === "mysql") return "sql";
   if (a["rpc.service"] === "S3") return "s3";
   if (a["http.request.method"] !== undefined || a["http.method"] !== undefined) return "http";
   return undefined;
