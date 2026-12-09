@@ -82,7 +82,7 @@ try {
   // The database's own gauges, scraped by the collector.
   let gauges = "";
   for (let i = 0; i < 20 && !(gauges.includes("Connections") && gauges.includes("Buffer pool hits")); i++) {
-    for (let j = 0; j < 5; j++) await fetch(base);
+    for (let j = 0; j < 5; j++) await fetch(`${base}/items/${item.id}`); // reads the database
     await wait(2000);
     gauges = JSON.stringify(((await call("get_live_metrics", { block: "db" })) as { nodes?: { id: string; gauges?: unknown }[] }).nodes?.find((n) => n.id === "db")?.gauges ?? []);
   }
