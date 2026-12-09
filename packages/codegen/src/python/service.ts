@@ -184,6 +184,12 @@ ${dep.pascal}Session = Annotated[AsyncSession, Depends(_${dep.ident}_session)]
         imports.add("from redis.asyncio import Redis");
         body.push(`${dep.pascal}Redis = Annotated[Redis, Depends(lambda: resources.${dep.ident})]`);
         break;
+      case "mongo":
+        imports.add("from typing import Any");
+        imports.add("from pymongo.asynchronous.database import AsyncDatabase");
+        body.push(`${dep.pascal}Db = Annotated[AsyncDatabase[dict[str, Any]], Depends(lambda: resources.${dep.ident})]
+"""This service's own database on ${dep.target.id}: db["collection"].insert_one(...), find_one(...), and so on."""`);
+        break;
       case "http":
         imports.add("import httpx");
         body.push(`${dep.pascal}Client = Annotated[httpx.AsyncClient, Depends(lambda: resources.${dep.ident})]

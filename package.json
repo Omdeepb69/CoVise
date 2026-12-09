@@ -21,6 +21,7 @@
     "e2e:pooler": "npm run build -w @covise/mcp && tsx e2e/pooler.ts",
     "e2e:replica": "npm run build -w @covise/mcp && tsx e2e/replica.ts",
     "e2e:mysql": "npm run build -w @covise/mcp && tsx e2e/mysql.ts",
+    "e2e:mongodb": "npm run build -w @covise/mcp && tsx e2e/mongodb.ts",
     "e2e:chaos": "npm run build -w @covise/mcp && tsx e2e/chaos.ts",
     "e2e:challenges": "npm run build -w @covise/mcp && tsx e2e/challenges.ts"
   },

@@ -534,3 +534,24 @@ FLUSH PRIVILEGES;
     },
   };
 }
+
+export const MONGODB_IMAGE = "mongo:8.0";
+
+export function mongodbBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: MONGODB_IMAGE,
+        environment: { MONGO_INITDB_ROOT_USERNAME: c<string>(node, "user"), MONGO_INITDB_ROOT_PASSWORD: c<string>(node, "password") },
+        command: ["mongod", "--wiredTigerCacheSizeGB", String(c<number>(node, "cacheSizeGb")), "--quiet"],
+        volumes: [`${node.id}-data:/data/db`],
+        healthcheck: { test: ["CMD-SHELL", `mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1`], interval: "5s", timeout: "5s", retries: 30, start_period: "20s" },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}

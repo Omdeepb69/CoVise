@@ -11,6 +11,17 @@ import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+
+/** Run, and follow a first run that is still building images until it is up. */
+async function runUntilUp(call: (name: string) => Promise<any>): Promise<{ phase: string; message?: string }> {
+  let run = (await call("run")) as { phase: string; message?: string };
+  for (let i = 0; i < 120 && run.phase === "starting"; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    run = (await call("status")) as { phase: string; message?: string };
+  }
+  return run;
+}
+
 const PORT = 18184;
 const base = `http://localhost:${PORT}`;
 const root = mkdtempSync(join(tmpdir(), "covise-replica-"));
@@ -63,7 +74,8 @@ try {
   const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
   check("api reads from the replica with the primary's credentials", compose.includes("REPLICA_URL: postgresql+asyncpg://app:app-dev-password@replica:5432/app"), "");
   check("migrations still go to the primary only", /api-migrate:[\s\S]*?DB_URL: postgresql\+asyncpg:\/\/app:app-dev-password@db:5432\/app/.test(compose) && !/api-migrate:[\s\S]*?REPLICA_URL[\s\S]*?\n  api:/.test(compose), "");
-  log("run", JSON.stringify(await call("run")).slice(0, 200));
+  const run = await runUntilUp(call);
+  check("the system runs", run.phase === "running", JSON.stringify(run).slice(0, 1500));
 
   check("the replica is a hot standby", psql("replica", "SELECT pg_is_in_recovery()").stdout.trim() === "t", psql("replica", "SELECT pg_is_in_recovery()").stderr);
   const write = psql("replica", "CREATE TABLE nope (id int)");

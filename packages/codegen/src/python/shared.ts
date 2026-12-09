@@ -49,6 +49,7 @@ export function requirements(ctx: PythonContext): string {
     if (sql.some((d) => d.target.type === "mysql")) reqs.push("aiomysql>=0.2,<1");
   }
   if (has(ctx, "redis")) reqs.push("redis>=5.2,<7");
+  if (has(ctx, "mongo")) reqs.push("pymongo>=4.13,<5");
   if (has(ctx, "amqp")) reqs.push("aio-pika>=9.5,<10");
   // A read model imports aiokafka even before a topic is connected.
   if (has(ctx, "kafka") || ctx.kind === "projection") reqs.push("aiokafka>=0.12,<1");
@@ -358,6 +359,25 @@ export function resourcesPy(ctx: PythonContext): string {
     async with engine.connect() as connection:
         await connection.execute(text("SELECT 1"))`);
         }
+        break;
+      }
+      case "mongo": {
+        imports.add("from pymongo import AsyncMongoClient");
+        imports.add("from pymongo.asynchronous.database import AsyncDatabase");
+        const pool = Math.max(...dep.edges.map((e) => (e.protocol === "mongo" ? e.config.poolSize : 20)));
+        prop(`${p}_client`, "AsyncMongoClient[dict[str, Any]]", id);
+        prop(p, "AsyncDatabase[dict[str, Any]]", id);
+        imports.add("from typing import Any");
+        // Each service keeps its collections in its own database, like its own SQL schema.
+        start.push(`        ${p}_client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(
+            settings.${p}_url, maxPoolSize=${pool}, serverSelectionTimeoutMS=5000, appname=settings.service_name
+        )
+        await connect_with_retry("${id}", lambda: ${p}_client.admin.command("ping"))
+        self._${p}_client = ${p}_client
+        self._${p} = ${p}_client.get_database("${pyIdent(ctx.node.id)}")`);
+        stop.push(`        if self._${p}_client is not None:
+            await self._${p}_client.close()`);
+        checks.push(`        checks["${id}"] = await _check(self.${p}_client.admin.command("ping"))`);
         break;
       }
       case "redis": {

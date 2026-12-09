@@ -108,7 +108,7 @@ export const fastapiService = {
   technology: "Python · FastAPI · Uvicorn",
   description: "Stateless HTTP service. Business logic lives in app/, wiring to every dependency is generated in gen/.",
   serves: ["http"],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"],
   config: z.object({
     replicas: replicas(2),
     processes: z
@@ -153,7 +153,7 @@ export const worker = {
   technology: "Python · asyncio",
   description: "Consumes queues and topics and runs slow or deferred work outside the request path.",
   serves: [],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"],
   config: z.object({
     replicas: replicas(1),
     memoryMb: memoryMb(256),
@@ -273,6 +273,52 @@ export const mysql = {
       "utf8 means 3-byte UTF-8 in MySQL: use utf8mb4 (the 8.x default) for emoji and all of Unicode",
     ],
     scaling: "Scale reads with replicas, writes vertically, then by sharding (Vitess). One well-tuned primary handles thousands of transactions per second.",
+  },
+} satisfies BlockManifest;
+
+export const mongodb = {
+  type: "mongodb",
+  label: "MongoDB",
+  category: "database",
+  icon: "database",
+  defaultId: "docs",
+  technology: "MongoDB 8.0",
+  description: "Document database: each record is a JSON-like document, and documents in a collection need not share a shape.",
+  serves: ["mongo"],
+  calls: [],
+  config: z.object({
+    user: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("app").meta({ title: "User" }),
+    password: z
+      .string()
+      .min(8)
+      .default("app-dev-password")
+      .meta({ title: "Password", description: "Local development only. Deployments read it from a secrets manager.", group: "advanced" }),
+    cacheSizeGb: z
+      .number()
+      .min(0.25)
+      .max(64)
+      .default(0.25)
+      .meta({ title: "WiredTiger cache (GB)", description: "MongoDB's page cache. By default it takes half the machine's memory; capped here for a laptop.", group: "advanced" }),
+    memoryMb: memoryMb(768, 256),
+  }),
+  learn: {
+    summary:
+      "MongoDB stores documents: nested objects and arrays read and written as one unit, so data that is used together lives together. There is no fixed schema and no joins across collections; each service gets its own database here.",
+    useWhen: [
+      "Records whose shape varies or changes often: catalogs, content, settings, events",
+      "Data read and written as one nested object (an order with its lines)",
+      "Horizontal scaling by sharding a collection on a key",
+    ],
+    avoidWhen: [
+      "Data with many relationships queried from different directions: you would rebuild joins in code",
+      "Transactions across many documents are the normal case: they work, but cost more than in a relational database",
+    ],
+    pitfalls: [
+      "No schema still means a schema: in your code. Validate documents, or one bad write breaks every reader",
+      "Unbounded arrays in one document (every comment inside the post) grow past the 16 MB limit and slow every read",
+      "A query without an index scans the whole collection: create indexes for the fields you filter and sort on",
+    ],
+    scaling: "A replica set for availability and read scaling; sharding by a key for write scaling and data larger than one machine.",
   },
 } satisfies BlockManifest;
 
@@ -755,4 +801,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, mysql, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3"] as const;
+export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
 export interface ProtocolInfo {
@@ -40,6 +40,12 @@ export const PROTOCOL_INFO: Record<Protocol, ProtocolInfo> = {
     style: "async",
     glyph: "triangle",
     description: "Append-only partitioned log. Consumers track offsets and can replay history.",
+  },
+  mongo: {
+    label: "MongoDB",
+    style: "data",
+    glyph: "square",
+    description: "Document queries over a pooled connection. Each document is one JSON-like record; no joins, no schema migrations.",
   },
   s3: {
     label: "S3",
@@ -190,6 +196,16 @@ export const s3EdgeConfig = z.object({
     .meta({ title: "Bucket" }),
 });
 
+export const mongoEdgeConfig = z.object({
+  poolSize: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(20)
+    .meta({ title: "Max pool size", description: "Connections per process (maxPoolSize). Total = pool size × processes × replicas." }),
+});
+
 export const EDGE_CONFIG = {
   http: httpEdgeConfig,
   sql: sqlEdgeConfig,
@@ -197,6 +213,7 @@ export const EDGE_CONFIG = {
   amqp: amqpEdgeConfig,
   kafka: kafkaEdgeConfig,
   s3: s3EdgeConfig,
+  mongo: mongoEdgeConfig,
 } satisfies Record<Protocol, z.ZodObject>;
 
 export interface EdgeConfigMap {
@@ -206,4 +223,5 @@ export interface EdgeConfigMap {
   amqp: z.output<typeof amqpEdgeConfig>;
   kafka: z.output<typeof kafkaEdgeConfig>;
   s3: z.output<typeof s3EdgeConfig>;
+  mongo: z.output<typeof mongoEdgeConfig>;
 }

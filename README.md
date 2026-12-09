@@ -277,6 +277,7 @@ explanation, whether they come from the canvas, the text or an AI agent.
 | Compute | Read model (CQRS) | `read-model` | Projects Kafka events into its own tables, exactly once, with rebuilds. |
 | Databases | PostgreSQL | `postgres` | Each service gets its own schema and migrations. |
 | Databases | MySQL | `mysql` | MySQL 8.4 with the aiomysql driver; each service gets its own database and migrations. Idempotency keys, the outbox, sagas and read models need PostgreSQL, and the design review says so. |
+| Databases | MongoDB | `mongodb` | Document database (MongoDB 8.0, PyMongo's async client). Each service gets its own database and a typed dependency (`DocsDb`); queries are traced onto the diagram. |
 | Databases | PostgreSQL read replica | `postgres-replica` | A hot standby streaming from its primary. Services read from it through their own session (`ReplicaSession`); writes and migrations stay on the primary. An optional replication delay makes stale reads visible. |
 | Databases | PgBouncer | `pgbouncer` | Connection pooler in front of PostgreSQL (transaction or session mode): many client connections share a few database connections. Put it between the services and the database. |
 | Cache | Redis | `redis` | Cache-aside clients. |
@@ -349,6 +350,7 @@ npm run e2e:load         # benchmarks a stack with a known capacity, and checks 
 npm run e2e:pooler       # the tutorial system with PgBouncer in front of Postgres: pooling under load
 npm run e2e:replica      # the tutorial system reading stats from a streaming replica: lag, read-only, stale reads
 npm run e2e:mysql        # a service built through MCP on MySQL: migrations, rows, live queries
+npm run e2e:mongodb      # a service built through MCP on MongoDB: documents, live queries, quiet health checks
 npm run e2e:chaos        # injects every kind of fault into a real stack, measures its effect, checks it reverts
 npm run e2e:challenges   # each challenge's starter fails and a known solution passes, on real stacks
 npm run e2e:mcp          # the MCP server over stdio against a real stack: design, generate, run, metrics, traces, bottleneck, restart

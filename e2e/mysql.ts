@@ -53,7 +53,12 @@ try {
   check("api connects with the MySQL driver", compose.includes("DB_URL: mysql+aiomysql://app:app-dev-password@db:3306/app?charset=utf8mb4"), "");
   const reqs = readFileSync(join(root, "services/api/gen/requirements.txt"), "utf8");
   check("api installs aiomysql, not asyncpg", reqs.includes("aiomysql") && !reqs.includes("asyncpg"), reqs);
-  const run = (await call("run")) as { phase: string; message: string };
+  // A first run builds images and may return while still starting: follow it with status.
+  let run = (await call("run")) as { phase: string; message?: string };
+  for (let i = 0; i < 120 && run.phase === "starting"; i++) {
+    await wait(5000);
+    run = (await call("status")) as { phase: string; message?: string };
+  }
   check("the system runs", run.phase === "running", JSON.stringify(run).slice(0, 1500));
 
   const created = await fetch(`${base}/items`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "from mysql" }) });

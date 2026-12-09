@@ -385,6 +385,31 @@ layout: {}
     expect(out.files.find((f) => f.path === "services/api/migrations/env.py")!.content).toContain("identifier_preparer.quote_schema(SCHEMA)");
   });
 
+  it("connects services and workers to MongoDB: their own database, a typed dependency, traced queries", () => {
+    const m = parseSystem(`version: 1
+name: docs
+nodes:
+  api: { type: fastapi-service }
+  docs: { type: mongodb, config: { user: root, password: "s3cret-pass" } }
+edges:
+  - { from: api, to: docs, config: { poolSize: 40 } }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const file = (path: string) => out.files.find((f) => f.path === path)!.content;
+    const compose = parseYaml(file("docker-compose.yml"));
+    expect(compose.services.api.environment.DOCS_URL).toBe("mongodb://root:s3cret-pass@docs:27017/?authSource=admin");
+    expect(compose.services.docs.image).toBe("mongo:8.0");
+    expect(file("services/api/gen/deps.py")).toContain("DocsDb = Annotated[AsyncDatabase[dict[str, Any]], Depends(lambda: resources.docs)]");
+    const resources = file("services/api/gen/resources.py");
+    expect(resources).toContain("maxPoolSize=40");
+    expect(resources).toContain('get_database("api")');
+    expect(file("services/api/gen/requirements.txt")).toContain("pymongo>=4.13");
+    expect(file("services/api/gen/telemetry.py")).toContain("PymongoInstrumentor().instrument(tracer_provider=provider)");
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

@@ -54,6 +54,11 @@ export function pythonSymbols(system: NormalizedSystem): PyService[] {
           resource(`${dep.ident}_sessions`);
           resource(`${dep.ident}_engine`);
           break;
+        case "mongo":
+          if (deps) add(`gen.deps.${dep.pascal}Db`, { ...base, kind: "dependency" });
+          resource(dep.ident);
+          resource(`${dep.ident}_client`);
+          break;
         case "redis":
           if (deps) add(`gen.deps.${dep.pascal}Redis`, { ...base, kind: "dependency" });
           resource(dep.ident);

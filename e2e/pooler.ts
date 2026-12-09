@@ -11,6 +11,17 @@ import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+
+/** Run, and follow a first run that is still building images until it is up. */
+async function runUntilUp(call: (name: string) => Promise<any>): Promise<{ phase: string; message?: string }> {
+  let run = (await call("run")) as { phase: string; message?: string };
+  for (let i = 0; i < 120 && run.phase === "starting"; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    run = (await call("status")) as { phase: string; message?: string };
+  }
+  return run;
+}
+
 const root = mkdtempSync(join(tmpdir(), "covise-pooler-"));
 cpSync(resolve("examples/shortlinks"), root, { recursive: true, filter: (p) => !p.includes(".ruff_cache") && !p.endsWith("docker-compose.yml") && !p.includes("/infra") });
 let y = readFileSync(join(root, "system.yaml"), "utf8");
@@ -40,7 +51,8 @@ try {
   log("generate", JSON.stringify(await call("generate")).slice(0, 300));
   const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
   check("api reaches the database through the pooler", compose.includes("postgresql+asyncpg://app:app-dev-password@db:6432/app"), compose.slice(0, 300));
-  log("run", JSON.stringify(await call("run")).slice(0, 300));
+  const run = await runUntilUp(call);
+  check("the system runs", run.phase === "running", JSON.stringify(run).slice(0, 1500));
   const created = (await (await fetch("http://localhost:18182/links", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: "https://example.com/hello" }) })).json()) as { code: string };
   check("create a link through the pooler", !!created.code, JSON.stringify(created));
   const r = await fetch(`http://localhost:18182/${created.code}`, { redirect: "manual" });

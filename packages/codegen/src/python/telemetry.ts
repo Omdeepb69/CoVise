@@ -12,6 +12,7 @@ export const OTEL_REQUIREMENTS = {
   httpx: "opentelemetry-instrumentation-httpx==0.67b1",
   sqlalchemy: "opentelemetry-instrumentation-sqlalchemy==0.67b1",
   redis: "opentelemetry-instrumentation-redis==0.67b1",
+  pymongo: "opentelemetry-instrumentation-pymongo==0.67b1",
 };
 
 export function otelRequirements(ctx: PythonContext): string[] {
@@ -22,6 +23,7 @@ export function otelRequirements(ctx: PythonContext): string[] {
     ...(has("http") ? [OTEL_REQUIREMENTS.httpx] : []),
     ...(has("sql") ? [OTEL_REQUIREMENTS.sqlalchemy] : []),
     ...(has("redis") ? [OTEL_REQUIREMENTS.redis] : []),
+    ...(has("mongo") ? [OTEL_REQUIREMENTS.pymongo] : []),
   ];
 }
 
@@ -40,6 +42,7 @@ export function telemetryPy(ctx: PythonContext): string {
     "from opentelemetry.trace import Span, SpanKind, Status, StatusCode",
   ];
   if (has("redis")) imports.push("from opentelemetry.instrumentation.redis import RedisInstrumentor");
+  if (has("mongo")) imports.push("from opentelemetry.instrumentation.pymongo import PymongoInstrumentor");
   if (has("http")) {
     imports.push("from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor");
     imports.push("from urllib.parse import urlsplit");
@@ -55,6 +58,7 @@ export function telemetryPy(ctx: PythonContext): string {
 
   const instrument: string[] = [];
   if (has("redis")) instrument.push("    RedisInstrumentor().instrument(tracer_provider=provider)");
+  if (has("mongo")) instrument.push("    PymongoInstrumentor().instrument(tracer_provider=provider)");
   if (has("http")) {
     instrument.push("    HTTPXClientInstrumentor().instrument(\n        tracer_provider=provider, request_hook=_tag_peer, async_request_hook=_tag_peer_async\n    )");
   }

@@ -84,6 +84,8 @@ export function clientEnv(dep: Dependency): Record<string, string> {
     }
     case "redis":
       return { [`${env}_URL`]: `redis://${target.id}:6379/0` };
+    case "mongo":
+      return { [`${env}_URL`]: `mongodb://${str(target, "user")}:${str(target, "password")}@${target.id}:27017/?authSource=admin` };
     case "amqp":
       return { [`${env}_URL`]: `amqp://${str(target, "user")}:${str(target, "password")}@${target.id}:5672/` };
     case "kafka":
@@ -116,6 +118,7 @@ export function settingsFields(dep: Dependency): string[] {
     case "sql":
     case "redis":
     case "amqp":
+    case "mongo":
       return [`${p}_url: str`];
     case "kafka":
       return [`${p}_bootstrap_servers: str`];
