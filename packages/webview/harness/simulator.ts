@@ -131,7 +131,8 @@ export class Simulator {
       if (pick < 0.45) spans.push(...this.home(t));
       else if (pick < 0.75) spans.push(...this.read(t));
       else if (pick < 0.92) spans.push(...this.create(t, elapsed));
-      else spans.push(...this.upload(t));
+      else if (this.has("files")) spans.push(...this.upload(t));
+      else spans.push(...this.read(t));
     }
     this.store.ingestSpans(spans, now);
 
@@ -153,10 +154,10 @@ export class Simulator {
     const add = (node: string, name: string, value: number, attributes: Record<string, string> = {}) => points.push({ node, name, value, attributes, at: now });
     this.backlog = this.workerDown ? this.backlog + Math.round(rate * 0.2) : Math.max(0, this.backlog - 6);
     if (this.has("mq")) {
-      add("mq", "rabbitmq_detailed_queue_messages_ready", this.backlog, { queue: "tasks" });
-      add("mq", "rabbitmq_detailed_queue_messages_unacked", this.workerDown ? 0 : Math.round(Math.random() * 3), { queue: "tasks" });
-      add("mq", "rabbitmq_detailed_queue_consumers", this.workerDown ? 0 : 1, { queue: "tasks" });
-      add("mq", "rabbitmq_detailed_queue_messages_ready", 0, { queue: "tasks.dlq" });
+      add("mq", "rabbitmq_detailed_queue_messages_ready", this.backlog, { queue: this.queue });
+      add("mq", "rabbitmq_detailed_queue_messages_unacked", this.workerDown ? 0 : Math.round(Math.random() * 3), { queue: this.queue });
+      add("mq", "rabbitmq_detailed_queue_consumers", this.workerDown ? 0 : 1, { queue: this.queue });
+      add("mq", "rabbitmq_detailed_queue_messages_ready", 0, { queue: `${this.queue}.dlq` });
     }
     if (this.has("events")) {
       this.lagCount = this.workerDown ? this.lagCount + Math.round(rate * 0.15) : Math.max(0, this.lagCount - 5);
@@ -173,6 +174,13 @@ export class Simulator {
       add("cache", "redis.db.keys", 220 + Math.round(Math.random() * 10), { db: "0" });
     }
     this.store.ingestMetrics(points, now);
+  }
+
+  /** The queue api publishes to on the design ("tasks" when it names none). */
+  private get queue(): string {
+    const e = this.system.edges.find((x) => x.from === "api" && x.to === "mq");
+    const q = (e?.config as { queue?: unknown } | undefined)?.queue;
+    return typeof q === "string" && q ? q : "tasks";
   }
 
   private entry(ctx: Ctx, name: string, route: string, ms: number, status = 200) {
@@ -226,12 +234,12 @@ export class Simulator {
     }
     const failing = elapsed > 70 && elapsed < 85;
     if (this.has("mq")) {
-      const pub = span(ctx, "api", "producer", "tasks publish", 1.4, { "messaging.system": "rabbitmq", "messaging.destination.name": "tasks", "covise.peer": "mq" }, api);
+      const pub = span(ctx, "api", "producer", `${this.queue} publish`, 1.4, { "messaging.system": "rabbitmq", "messaging.destination.name": this.queue, "covise.peer": "mq" }, api);
       if (!this.workerDown) {
         const c: Ctx = { ...ctx, t: ctx.t + 12 + Math.random() * 20 };
-        const consumer = span(c, "worker", "consumer", "tasks process", failing ? 30 : 4 + Math.random() * 3, { "messaging.system": "rabbitmq", "messaging.destination.name": "tasks", "covise.peer": "mq", "covise.outcome": failing ? "retry" : "ok" }, pub, failing);
-        if (failing) this.log(c, "worker", "error", "handler failed, retrying", { queue: "tasks", exception: "Traceback (most recent call last):\n  File \"/srv/app/handlers.py\", line 21, in handle_tasks\n    await notify(payload)\nTimeoutError: email provider did not answer in 5s" });
-        else this.log(c, "worker", "info", "message handled", { queue: "tasks", duration_ms: 4.2 });
+        const consumer = span(c, "worker", "consumer", `${this.queue} process`, failing ? 30 : 4 + Math.random() * 3, { "messaging.system": "rabbitmq", "messaging.destination.name": this.queue, "covise.peer": "mq", "covise.outcome": failing ? "retry" : "ok" }, pub, failing);
+        if (failing) this.log(c, "worker", "error", "handler failed, retrying", { queue: this.queue, exception: `Traceback (most recent call last):\n  File "/srv/app/handlers.py", line 21, in handle_${this.queue}\n    await notify(payload)\nTimeoutError: email provider did not answer in 5s` });
+        else this.log(c, "worker", "info", "message handled", { queue: this.queue, duration_ms: 4.2 });
         void consumer;
       }
     }

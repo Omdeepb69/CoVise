@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { copyFileSync, readFileSync } from "node:fs";
+
+// The license ships inside the .vsix.
+copyFileSync(new URL("../../LICENSE", import.meta.url), new URL("./LICENSE", import.meta.url));
 import { build } from "esbuild";
 
 await build({

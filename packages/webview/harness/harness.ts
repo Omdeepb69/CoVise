@@ -2,12 +2,14 @@ import { applyOps, OpError, parseSystem, type HostMessage, type WebviewMessage }
 import { registry } from "@covise/blocks";
 import { generate } from "@covise/codegen/generate";
 import sample from "../../../e2e/fixtures/shop.yaml?raw";
+import shortlinks from "../../../examples/shortlinks/system.yaml?raw";
 import { Simulator } from "./simulator";
 
 const params = new URLSearchParams(location.search);
 document.body.classList.add(params.get("theme") === "light" ? "vscode-light" : "vscode-dark");
 
-let text = params.get("empty") !== null ? "version: 1\nname: my-system\n" : sample;
+// ?example=shortlinks opens the tutorial project (used for the README screenshots).
+let text = params.get("empty") !== null ? "version: 1\nname: my-system\n" : params.get("example") === "shortlinks" ? shortlinks : sample;
 let version = 1;
 const listeners = new Set<(m: HostMessage) => void>();
 const send = (m: HostMessage) => setTimeout(() => listeners.forEach((l) => l(m)), 0);
