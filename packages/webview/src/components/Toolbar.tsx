@@ -4,6 +4,7 @@ import { getBridge } from "../bridge";
 import { autoLayout } from "../canvas/layout";
 import { useStore } from "../store";
 import { Icon, SeverityIcon } from "./Icon";
+import { Logo } from "./Logo";
 import { useLive } from "../live/liveStore";
 
 function relative(at: number, now: number): string {
@@ -51,6 +52,7 @@ export function Toolbar() {
   return (
     <header className="toolbar">
       <div className="toolbar-title">
+        <Logo size={18} title="Covise" />
         <h1>{system.name}</h1>
         {generate && (
           <span className="toolbar-status" role="status" data-tone={generate.ok ? (generate.conflicts.length ? "warning" : "ok") : "error"}>

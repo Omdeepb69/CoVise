@@ -1647,3 +1647,35 @@ button:disabled {
     border: 1px solid CanvasText;
   }
 }
+
+/* The Covise mark. Animated on the empty canvas: packets flow down the connections, and the
+   one at the ring's edge pulses, as in the live view. */
+.logo {
+  flex: none;
+  align-self: center;
+}
+.empty-canvas .logo {
+  margin-bottom: var(--space-3);
+  filter: drop-shadow(0 0 14px rgb(139 92 246 / 0.35));
+}
+.logo-animated .logo-packet {
+  transform-origin: 25.2px 8.6px;
+  animation: logo-pulse 2.4s ease-in-out infinite;
+}
+.logo-animated .logo-edges {
+  stroke-dasharray: 2.2 2.2;
+  animation: logo-flow 1.2s linear infinite;
+}
+@keyframes logo-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.7; }
+}
+@keyframes logo-flow {
+  to { stroke-dashoffset: -4.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .logo-animated .logo-packet,
+  .logo-animated .logo-edges {
+    animation: none;
+  }
+}

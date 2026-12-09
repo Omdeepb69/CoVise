@@ -1,11 +1,13 @@
 import { useStore } from "../store";
 import { TEMPLATES } from "../templates";
 import { Icon } from "../components/Icon";
+import { Logo } from "../components/Logo";
 
 export function EmptyCanvas() {
   const dispatch = useStore((s) => s.dispatch);
   return (
     <section className="empty-canvas" aria-labelledby="empty-title">
+      <Logo size={64} animated />
       <h2 id="empty-title">Design a system</h2>
       <p>Drag blocks from the library, or start from a pattern and take it apart.</p>
       <ul className="template-list">

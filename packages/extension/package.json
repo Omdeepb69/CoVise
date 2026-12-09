@@ -4,6 +4,11 @@
   "description": "Draw your architecture, generate production-ready Python services and infrastructure, and learn system design as you build.",
   "version": "0.1.2",
   "publisher": "covise",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0b1026",
+    "theme": "dark"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",

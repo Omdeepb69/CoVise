@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="t">
+  <title id="t">Covise</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#141a3d"/>
+      <stop offset="1" stop-color="#07091a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.54" r="0.5">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.42"/>
+      <stop offset="0.6" stop-color="#7c5cff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0.85" y1="0.95" x2="0.85" y2="0.05">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="0.5" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.1" fill="#c7d2fe" fill-opacity="0.13"/>
+    </pattern>
+    <filter id="bloom" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- The tile: a dark canvas with the designer's dot grid. -->
+  <rect width="256" height="256" rx="58" fill="url(#tile)"/>
+  <rect width="256" height="256" rx="58" fill="url(#grid)"/>
+  <rect width="256" height="256" rx="58" fill="url(#glow)"/>
+  <rect x="1.5" y="1.5" width="253" height="253" rx="56.5" fill="none" stroke="#a5b4fc" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- C: an open ring, a lens on the system. Its leading edge carries a packet. -->
+  <path d="M192.35 186 A84 84 0 1 1 192.35 78" fill="none" stroke="url(#ring)" stroke-width="15" stroke-linecap="round" filter="url(#soft)"/>
+  <circle cx="200.5" cy="92" r="3.2" fill="#f9a8d4" fill-opacity="0.55"/>
+  <circle cx="205" cy="105.5" r="2.4" fill="#f9a8d4" fill-opacity="0.35"/>
+  <circle cx="192.35" cy="78" r="11" fill="#fff0f8" filter="url(#bloom)"/>
+
+  <!-- V: two blocks whose connections converge on a third. -->
+  <path d="M94 112 C94 138 128 132 128 152" fill="none" stroke="url(#edge)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M162 112 C162 138 128 132 128 152" fill="none" stroke="url(#edge)" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="104" cy="133" r="4.6" fill="#ecfeff" filter="url(#soft)"/>
+  <circle cx="152" cy="133" r="4.6" fill="#ecfeff" filter="url(#soft)"/>
+
+  <rect x="78" y="80" width="32" height="32" rx="9" fill="#111733" stroke="#22d3ee" stroke-width="5"/>
+  <rect x="146" y="80" width="32" height="32" rx="9" fill="#111733" stroke="#22d3ee" stroke-width="5"/>
+  <rect x="108" y="150" width="40" height="40" rx="11" fill="url(#core)" filter="url(#bloom)"/>
+  <!-- A heartbeat on the busy block: it is live. -->
+  <path d="M115 171 h7 l4 -8 l6 15 l4 -7 h6" fill="none" stroke="#1a0b2e" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

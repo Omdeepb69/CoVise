@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/logo.png" width="128" height="128" alt="The Covise logo: an open ring around two blocks whose connections converge on a third"></p>
+
 # Covise: a system design studio for VS Code
 
 Draw a system on a canvas in VS Code. Covise then:

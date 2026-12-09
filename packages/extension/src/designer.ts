@@ -77,6 +77,7 @@ export class DesignerProvider implements vscode.CustomTextEditorProvider {
     const key = document.uri.toString();
     const webviewRoot = vscode.Uri.joinPath(this.context.extensionUri, "dist", "webview");
     panel.webview.options = { enableScripts: true, localResourceRoots: [webviewRoot] };
+    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "media", "logo-small.svg");
     panel.webview.html = this.html(panel.webview, webviewRoot);
 
     const entry = this.panels.get(key) ?? { root: projectRoot(document).fsPath, panels: new Set<vscode.WebviewPanel>() };
