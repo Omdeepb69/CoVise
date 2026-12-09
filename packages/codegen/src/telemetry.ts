@@ -2,6 +2,7 @@ import type { NormalizedNode, NormalizedSystem } from "@covise/core";
 import { stringify } from "yaml";
 import { GENERATED_HEADER } from "./naming.js";
 import type { BlockOutput } from "./types.js";
+import { NATS_EXPORTER_PORT } from "./infra.js";
 
 export const OTEL_COLLECTOR = "otel-collector";
 export const OTEL_COLLECTOR_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0";
@@ -32,6 +33,25 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
                 metrics_path: "/metrics/detailed",
                 params: { family: ["queue_coarse_metrics", "queue_consumer_count"] },
                 static_configs: [{ targets: [`${node.id}:15692`] }],
+              },
+            ],
+          },
+        },
+      };
+    case "nats":
+      // JetStream backlog per durable consumer, from the exporter beside the server.
+      return {
+        name: `prometheus/${node.id}`,
+        config: {
+          config: {
+            scrape_configs: [
+              {
+                job_name: node.id,
+                scrape_interval: "2s",
+                static_configs: [{ targets: [`${node.id}-exporter:${NATS_EXPORTER_PORT}`] }],
+                metric_relabel_configs: [
+                  { source_labels: ["__name__"], regex: "jetstream_consumer_num_(pending|ack_pending|waiting)|jetstream_stream_total_messages", action: "keep" },
+                ],
               },
             ],
           },

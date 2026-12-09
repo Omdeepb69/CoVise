@@ -1,4 +1,4 @@
-import type { Diagnostic, NormalizedEdge, NormalizedNode, NormalizedSystem } from "./normalize.js";
+import { channelOf, channelWord, isMessagingEdge, viaOutbox, type Diagnostic, type NormalizedEdge, type NormalizedNode, type NormalizedSystem } from "./normalize.js";
 
 type Rule = (system: NormalizedSystem) => Diagnostic[];
 
@@ -12,9 +12,8 @@ export function processCount(node: NormalizedNode): number {
 }
 
 function channelKey(edge: NormalizedEdge): string | undefined {
-  if (edge.protocol === "amqp") return `${edge.to}/${edge.config.queue}`;
-  if (edge.protocol === "kafka") return `${edge.to}/${edge.config.topic}`;
-  return undefined;
+  const channel = channelOf(edge);
+  return channel === undefined ? undefined : `${edge.to}/${channel}`;
 }
 
 const messagingFlow: Rule = (system) => {
@@ -23,14 +22,15 @@ const messagingFlow: Rule = (system) => {
   const consumers = new Map<string, NormalizedEdge[]>();
   for (const edge of system.edges) {
     const key = channelKey(edge);
-    if (!key || (edge.protocol !== "amqp" && edge.protocol !== "kafka")) continue;
+    if (!key || !isMessagingEdge(edge)) continue;
     const bucket = edge.config.mode === "publish" ? publishers : consumers;
     bucket.set(key, [...(bucket.get(key) ?? []), edge]);
   }
   for (const [key, edges] of publishers) {
     if (consumers.has(key)) continue;
     for (const edge of edges) {
-      const kind = edge.protocol === "amqp" ? "queue" : "topic";
+      if (!isMessagingEdge(edge)) continue;
+      const kind = channelWord(edge.protocol);
       out.push({
         code: "no-consumer",
         severity: "warning",
@@ -39,7 +39,9 @@ const messagingFlow: Rule = (system) => {
         explain:
           edge.protocol === "amqp"
             ? "Messages pile up in the queue until the broker runs out of memory or disk. Add a worker that consumes this queue."
-            : "Kafka keeps records until retention expires, so nothing breaks, but the events are unused. Add a consumer group.",
+            : edge.protocol === "kafka"
+              ? "Kafka keeps records until retention expires, so nothing breaks, but the events are unused. Add a consumer group."
+              : "The stream keeps messages until its retention drops them, so they are stored and never read. Add a worker that consumes this subject.",
       });
     }
   }
@@ -64,7 +66,7 @@ const idleWorkers: Rule = (system) =>
     .map((n) => ({
       code: "idle-worker",
       severity: "warning" as const,
-      message: `${n.id} has no input. Connect it to a queue or topic in consume mode.`,
+      message: `${n.id} has no input. Connect it to a queue, topic or subject in consume mode.`,
       target: { kind: "node" as const, id: n.id },
       explain: "A worker exists to process messages. Without a consume connection it starts, waits forever, and costs money.",
     }));
@@ -310,7 +312,7 @@ const idempotencyNeedsDatabase: Rule = (system) =>
 
 const outboxNeedsDatabase: Rule = (system) =>
   system.edges
-    .filter((e) => (e.protocol === "amqp" || e.protocol === "kafka") && e.config.mode === "publish" && e.config.delivery === "outbox")
+    .filter(viaOutbox)
     .filter((e) => !hasMigratedDatabase(system, e.from))
     .map((e) => ({
       code: "outbox-needs-database",
@@ -565,7 +567,7 @@ const postgresOnly: Rule = (system) => {
       node.type === "saga" && "a saga orchestrator keeps its state",
       node.type === "read-model" && "a read model keeps its offsets",
       node.config.idempotencyKeys === true && "idempotency keys are stored",
-      system.edges.some((e) => e.from === node.id && (e.protocol === "amqp" || e.protocol === "kafka") && e.config.delivery === "outbox") && "the outbox is kept",
+      system.edges.some((e) => e.from === node.id && viaOutbox(e)) && "the outbox is kept",
     ].filter((f): f is string => typeof f === "string");
     for (const feature of features) {
       out.push({

@@ -61,6 +61,10 @@ RAW = {
     "aiokafka.AIOKafkaConsumer": "kafka",
     "kafka.KafkaProducer": "kafka",
     "kafka.KafkaConsumer": "kafka",
+    "nats.connect": "nats",
+    "pymongo.MongoClient": "mongo",
+    "pymongo.AsyncMongoClient": "mongo",
+    "motor.motor_asyncio.AsyncIOMotorClient": "mongo",
 }
 URL_KEYWORDS = {"url", "base_url", "dsn", "bootstrap_servers", "endpoint_url", "host"}
 

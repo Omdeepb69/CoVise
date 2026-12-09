@@ -283,6 +283,7 @@ explanation, whether they come from the canvas, the text or an AI agent.
 | Databases | PgBouncer | `pgbouncer` | Connection pooler in front of PostgreSQL (transaction or session mode): many client connections share a few database connections. Put it between the services and the database. |
 | Cache | Redis | `redis` | Cache-aside clients. |
 | Messaging | RabbitMQ | `rabbitmq` | Quorum queues, dead-lettering, optional outbox. |
+| Messaging | NATS | `nats` | Subjects kept in JetStream streams (a new `nats` connection). Each consuming block shares one durable consumer across its replicas; retries with backoff, then `<subject>.dlq`; the backlog is read from the server. |
 | Messaging | Apache Kafka | `kafka` | KRaft mode, consumer groups, dead-letter topic, optional outbox. |
 | Storage | S3 object storage | `object-storage` | SeaweedFS locally, any S3 API in production. |
 | Third-party services | External API | `external-api` | A local mock with latency, failures and rate limits, or a real URL with its key read from `.env`. |
@@ -353,6 +354,7 @@ npm run e2e:replica      # the tutorial system reading stats from a streaming re
 npm run e2e:mysql        # a service built through MCP on MySQL: migrations, rows, live queries
 npm run e2e:mongodb      # a service built through MCP on MongoDB: documents, live queries, quiet health checks
 npm run e2e:websocket    # chat on 2 replicas: a message crosses replicas through Redis, open sockets live
+npm run e2e:nats         # jobs on NATS: shared by 2 workers, backlog while they are down, retry then dead-letter
 npm run e2e:chaos        # injects every kind of fault into a real stack, measures its effect, checks it reverts
 npm run e2e:challenges   # each challenge's starter fails and a known solution passes, on real stacks
 npm run e2e:mcp          # the MCP server over stdio against a real stack: design, generate, run, metrics, traces, bottleneck, restart

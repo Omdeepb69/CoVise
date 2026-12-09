@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import type { BlockManifest, BlockRegistry } from "./block.js";
 import { NODE_ID, type RawEdge, type SystemModel } from "./model.js";
-import { EDGE_CONFIG, PROTOCOLS, type EdgeConfigMap, type Protocol } from "./protocols.js";
+import { EDGE_CONFIG, PROTOCOLS, isMessaging, type EdgeConfigMap, type MessagingProtocol, type Protocol } from "./protocols.js";
 
 export type Severity = "error" | "warning" | "info";
 
@@ -181,7 +181,31 @@ export interface ResolvedConnection {
   mode?: "publish" | "consume";
 }
 
-const isBroker = (m: BlockManifest) => m.serves.some((p) => p === "amqp" || p === "kafka");
+const isBroker = (m: BlockManifest) => m.serves.some(isMessaging);
+
+/** An edge to a broker: a publisher or a consumer of a queue, topic or subject. */
+export type MessagingEdge = Extract<NormalizedEdge, { protocol: MessagingProtocol }>;
+export const isMessagingEdge = (edge: NormalizedEdge): edge is MessagingEdge => isMessaging(edge.protocol);
+
+/** The queue, topic or subject a messaging edge carries. */
+export function channelOf(edge: NormalizedEdge): string | undefined {
+  switch (edge.protocol) {
+    case "amqp":
+      return edge.config.queue;
+    case "kafka":
+      return edge.config.topic;
+    case "nats":
+      return edge.config.subject;
+    default:
+      return undefined;
+  }
+}
+
+/** What the broker calls a channel: queue, topic or subject. */
+export const channelWord = (protocol: MessagingProtocol) => (protocol === "amqp" ? "queue" : protocol === "kafka" ? "topic" : "subject");
+
+/** Whether a publish edge writes through the transactional outbox (RabbitMQ and Kafka only). */
+export const viaOutbox = (edge: NormalizedEdge) => isMessagingEdge(edge) && edge.config.mode === "publish" && "delivery" in edge.config && edge.config.delivery === "outbox";
 
 export function resolveConnection(source: BlockManifest, target: BlockManifest): ResolvedConnection | undefined {
   if (isBroker(source) && !isBroker(target)) {
@@ -190,25 +214,24 @@ export function resolveConnection(source: BlockManifest, target: BlockManifest):
   }
   const protocol = candidateProtocols(source, target)[0];
   if (!protocol) return undefined;
-  if (protocol === "amqp" || protocol === "kafka") {
+  if (isMessaging(protocol)) {
     return { from: "source", protocol, mode: source.serves.length === 0 ? "consume" : "publish" };
   }
   return { from: "source", protocol };
 }
 
 export function isConsumeEdge(edge: NormalizedEdge): boolean {
-  return (edge.protocol === "amqp" || edge.protocol === "kafka") && edge.config.mode === "consume";
+  return isMessagingEdge(edge) && edge.config.mode === "consume";
 }
 
-export function suggestChannel(system: NormalizedSystem, broker: string, protocol: "amqp" | "kafka", mode: "publish" | "consume"): string {
-  const channelOf = (e: NormalizedEdge) => (e.protocol === "amqp" ? e.config.queue : e.protocol === "kafka" ? e.config.topic : "");
+export function suggestChannel(system: NormalizedSystem, broker: string, protocol: MessagingProtocol, mode: "publish" | "consume"): string {
   const onBroker = system.edges.filter((e) => e.to === broker && e.protocol === protocol);
   const opposite = mode === "publish" ? "consume" : "publish";
   const same = new Set(onBroker.filter((e) => "mode" in e.config && e.config.mode === mode).map(channelOf));
   const waiting = onBroker.filter((e) => "mode" in e.config && e.config.mode === opposite).map(channelOf).find((c) => !same.has(c));
   if (waiting) return waiting;
   const used = new Set(onBroker.map(channelOf));
-  const base = protocol === "amqp" ? "tasks" : "events";
+  const base = protocol === "amqp" ? "tasks" : protocol === "kafka" ? "events" : "jobs";
   if (!used.has(base)) return base;
   for (let i = 2; ; i++) if (!used.has(`${base}-${i}`)) return `${base}-${i}`;
 }

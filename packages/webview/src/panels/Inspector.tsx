@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { EDGE_CONFIG, NODE_ID, PROTOCOL_INFO, type Diagnostic, type NormalizedEdge, type NormalizedNode } from "@covise/core";
+import { EDGE_CONFIG, NODE_ID, PROTOCOL_INFO, channelOf, isMessaging, isMessagingEdge, type Diagnostic, type NormalizedEdge, type NormalizedNode } from "@covise/core";
 import { Icon, ProtocolGlyph, type IconName } from "../components/Icon";
 import { getBridge } from "../bridge";
 import { diagnosticsFor, useStore } from "../store";
@@ -217,7 +217,7 @@ function ConnectionList({ node, edges }: { node: NormalizedNode; edges: Normaliz
       <section className="connections">
         <h3>Connections</h3>
         <p className="muted">
-          {node.manifest.calls.length || node.manifest.serves.some((p) => p === "amqp" || p === "kafka")
+          {node.manifest.calls.length || node.manifest.serves.some(isMessaging)
             ? "Drag from the handle on the right edge of this block to another block."
             : "Other blocks connect to this one. Drag from their right handle onto it."}
         </p>
@@ -232,9 +232,9 @@ function ConnectionList({ node, edges }: { node: NormalizedNode; edges: Normaliz
           const outgoing = e.from === node.id;
           const other = outgoing ? e.to : e.from;
           const verb =
-            e.protocol === "amqp" || e.protocol === "kafka"
+            isMessagingEdge(e)
               ? outgoing
-                ? `${e.config.mode === "consume" ? "consumes" : "publishes"} ${e.protocol === "amqp" ? e.config.queue : e.config.topic}`
+                ? `${e.config.mode === "consume" ? "consumes" : "publishes"} ${channelOf(e)}`
                 : `${e.config.mode === "consume" ? "consumed by" : "receives from"}`
               : outgoing
                 ? "calls"
@@ -296,6 +296,7 @@ const HIDDEN_FIELDS: Partial<Record<NormalizedEdge["protocol"], (source: EdgeSou
   // Delivery is how a publisher sends; prefetch is how a consumer receives.
   amqp: (_, mode) => (mode === "consume" ? ["delivery"] : ["prefetch"]),
   kafka: (_, mode) => (mode === "consume" ? ["delivery"] : []),
+  nats: (_, mode) => (mode === "consume" ? [] : ["prefetch"]),
   // PgBouncer's pool size is a block setting, and a replica streams rather than pools; neither
   // runs migrations, and none run against a read-only replica.
   sql: (source, _, __, targetType) =>

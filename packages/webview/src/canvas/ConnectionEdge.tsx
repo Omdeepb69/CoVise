@@ -21,6 +21,8 @@ export function edgeCaption(edge: NormalizedEdge, fromIsGateway: boolean): { tit
       return { title: edge.config.queue, detail: edge.config.mode };
     case "kafka":
       return { title: edge.config.topic, detail: edge.config.mode };
+    case "nats":
+      return { title: edge.config.subject, detail: edge.config.mode };
     case "s3":
       return { title: edge.config.bucket };
     case "sql":

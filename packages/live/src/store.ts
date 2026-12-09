@@ -1,4 +1,5 @@
 import {
+  isMessaging,
   EMPTY_STATS,
   edgeKey,
   type FaultLive,
@@ -93,6 +94,10 @@ const KEPT_METRICS = new Set([
   "postgresql.connection.max",
   "postgresql.wal.lag",
   "covise.websocket.connections",
+  "jetstream_consumer_num_pending",
+  "jetstream_consumer_num_ack_pending",
+  "jetstream_consumer_num_waiting",
+  "jetstream_stream_total_messages",
   "mysql.threads",
   "mysql.buffer_pool.operations",
   "mongodb.connection.count",
@@ -423,7 +428,37 @@ export class LiveStore {
     return total;
   }
 
+  /** JetStream: one row per subject and durable consumer (the consuming block). */
+  private subjectsAt(node: string, at: number): QueueGauge[] | undefined {
+    const pending = this.valuesAt(node, "jetstream_consumer_num_pending", at);
+    if (!pending.length) return undefined;
+    const key = (a: Record<string, string>) => `${a.stream_name}\u0000${a.consumer_name}`;
+    const by = (name: string) => new Map(this.valuesAt(node, name, at).map((v) => [key(v.attributes), v.value]));
+    const inFlight = by("jetstream_consumer_num_ack_pending");
+    const waiting = by("jetstream_consumer_num_waiting");
+    const stored = new Map(this.valuesAt(node, "jetstream_stream_total_messages", at).map((v) => [v.attributes.stream_name, v.value]));
+    // Stream names as the generated code makes them: orders.created is kept in ORDERS_CREATED.
+    const subjects = new Map<string, string>();
+    for (const e of this.system?.edges ?? []) {
+      if (e.to === node && e.protocol === "nats") subjects.set(e.config.subject.replace(/[^A-Za-z0-9_-]/g, "_").toUpperCase(), e.config.subject);
+    }
+    return pending
+      .filter((v) => !String(v.attributes.stream_name).endsWith("_DLQ"))
+      .map((v) => {
+        const stream = v.attributes.stream_name ?? "";
+        return {
+          name: `${subjects.get(stream) ?? stream} → ${v.attributes.consumer_name ?? ""}`,
+          ready: v.value,
+          unacked: inFlight.get(key(v.attributes)) ?? 0,
+          consumers: waiting.get(key(v.attributes)) ?? 0,
+          dead: stored.get(`${stream}_DLQ`) ?? 0,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   private queuesAt(node: string, at: number): QueueGauge[] | undefined {
+    if (this.system?.nodes.find((n) => n.id === node)?.type === "nats") return this.subjectsAt(node, at);
     const ready = this.valuesAt(node, "rabbitmq_detailed_queue_messages_ready", at);
     if (!ready.length) return undefined;
     const by = (name: string) => new Map(this.valuesAt(node, name, at).map((v) => [v.attributes.queue, v.value]));
@@ -915,7 +950,7 @@ export class LiveStore {
       if (!protocol) return undefined;
       const channel = String(span.attributes["messaging.destination.name"] ?? "") || undefined;
       flow =
-        protocol === "amqp" || protocol === "kafka"
+        isMessaging(protocol)
           ? { from: span.node, to: span.peer, protocol, mode: span.kind === "consumer" ? "consume" : "publish", channel }
           : { from: span.node, to: span.peer, protocol };
     }

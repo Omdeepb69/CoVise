@@ -13,7 +13,7 @@ import {
   type OnBeforeDelete,
 } from "@xyflow/react";
 import { registry } from "@covise/blocks";
-import { resolveConnection, suggestChannel, uniqueId, type Op } from "@covise/core";
+import { isMessaging, resolveConnection, suggestChannel, uniqueId, type Op } from "@covise/core";
 import { useStore, worstSeverity } from "../store";
 import { BlockNode, type BlockFlowNode } from "./BlockNode";
 import { ConnectionEdge, GhostEdge, type ConnectionFlowEdge, type GhostFlowEdge } from "./ConnectionEdge";
@@ -46,6 +46,7 @@ export function edgeConfigFor(
 ): Record<string, unknown> | undefined {
   if (protocol === "amqp") return { mode, queue: channel };
   if (protocol === "kafka") return { mode, topic: channel };
+  if (protocol === "nats") return { mode, subject: channel };
   return undefined;
 }
 
@@ -218,7 +219,7 @@ export function Canvas() {
       const r = resolve(connection);
       if (!r) return;
       const channel =
-        r.protocol === "amqp" || r.protocol === "kafka" ? suggestChannel(system, r.toId, r.protocol, r.mode ?? "publish") : undefined;
+        isMessaging(r.protocol) ? suggestChannel(system, r.toId, r.protocol, r.mode ?? "publish") : undefined;
       if (r.protocol === "http" || r.protocol === "sql" || r.protocol === "redis" || r.protocol === "s3") {
         const duplicate = system.edges.some((e) => e.from === r.fromId && e.to === r.toId && e.protocol === r.protocol);
         if (duplicate) {

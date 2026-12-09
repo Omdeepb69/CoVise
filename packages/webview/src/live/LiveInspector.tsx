@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { formatMs, formatRate, type LiveStats, type NodeLive, type NormalizedEdge, type NormalizedNode } from "@covise/core";
+import { formatMs, isMessaging, formatRate, type LiveStats, type NodeLive, type NormalizedEdge, type NormalizedNode } from "@covise/core";
 import { Icon } from "../components/Icon";
 import { useLive } from "./liveStore";
 import { errorLevel, HEALTH_LABEL, isLive, percent } from "./summary";
@@ -222,7 +222,7 @@ export function EdgeLiveSection({ edge }: { edge: NormalizedEdge }) {
   const stats = useLive((s) => (isLive(s.snapshot) ? s.snapshot.edges[`e${edge.index}`] : undefined));
   const windowSec = useLive((s) => s.snapshot?.windowSec ?? 10);
   if (!stats) return null;
-  const async = edge.protocol === "amqp" || edge.protocol === "kafka";
+  const async = isMessaging(edge.protocol);
   const unit = async ? "msg/s" : "calls/s";
   return (
     <section className="live-section live-edge">

@@ -467,6 +467,41 @@ layout: {}
     expect(file("services/api/gen/telemetry.py")).not.toContain("MeterProvider");
   });
 
+  it("generates NATS: JetStream streams, a durable consumer shared by the worker's replicas, the backlog scraped", () => {
+    const m = parseSystem(`version: 1
+name: jobs
+nodes:
+  api: { type: fastapi-service }
+  bus: { type: nats, config: { maxAgeHours: 2, maxMbPerStream: 64 } }
+  worker: { type: worker, config: { replicas: 2 } }
+edges:
+  - { from: api, to: bus, config: { subject: orders.created } }
+  - { from: worker, to: bus, config: { mode: consume, subject: orders.created, prefetch: 25, maxRetries: 4 } }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const file = (path: string) => out.files.find((f) => f.path === path)!.content;
+    const compose = parseYaml(file("docker-compose.yml"));
+    expect(compose.services.bus.command).toEqual(["--name", "bus", "-js", "-sd", "/data", "-m", "8222"]);
+    expect(compose.services["bus-exporter"].labels["dev.covise.role"]).toBe("exporter");
+    expect(compose.services.api.environment.BUS_URL).toBe("nats://bus:4222");
+    const resources = file("services/api/gen/resources.py");
+    expect(resources).toContain('await declare_stream(self._bus_js, "orders.created", max_age_s=7200, max_bytes=67108864)');
+    expect(file("services/api/gen/messaging.py")).toContain('resources.bus_js, "orders.created", payload, peer="bus", message_id=message_id');
+    expect(file("services/api/gen/requirements.txt")).toContain("nats-py>=2.10");
+    const main = file("services/worker/gen/main.py");
+    expect(main).toContain('durable="worker"');
+    expect(main).toContain("prefetch=25");
+    expect(main).toContain("max_retries=4");
+    expect(file("services/worker/gen/consumers.py")).toContain("await message.nak(delay=delay)");
+    const collector = parseYaml(file("infra/otel-collector/config.yaml"));
+    const scrape = collector.receivers["prometheus/bus"].config.scrape_configs[0];
+    expect(scrape.static_configs[0].targets).toEqual(["bus-exporter:7777"]);
+    expect(file("services/api/gen/deps.py")).not.toContain("import");
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

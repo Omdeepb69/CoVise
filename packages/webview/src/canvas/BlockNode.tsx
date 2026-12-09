@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { Handle, Position, useConnection, type Node, type NodeProps } from "@xyflow/react";
 import { registry } from "@covise/blocks";
-import { PROTOCOL_INFO, resolveConnection, type BlockManifest, type Severity } from "@covise/core";
+import { PROTOCOL_INFO, isMessaging, resolveConnection, type BlockManifest, type Severity } from "@covise/core";
 import { Icon, ProtocolGlyph, SeverityIcon, type IconName } from "../components/Icon";
 import { replayNodeState, useLive } from "../live/liveStore";
 import { faultBadge, faultLeft, HEALTH_LABEL, isLive, nodeMetrics } from "../live/summary";
@@ -33,8 +33,8 @@ function BlockNodeView({ id, data, selected }: NodeProps<BlockFlowNode>) {
   const fault = useLive((s) => (isLive(s.snapshot) ? s.snapshot.faults?.find((f) => f.node === id) : undefined));
   const at = useLive((s) => s.snapshot?.at ?? 0);
   const metrics = live ? nodeMetrics(manifest.type, live) : [];
-  const isBroker = manifest.serves.some((p) => p === "amqp" || p === "kafka");
-  const consumes = manifest.calls.some((p) => p === "amqp" || p === "kafka");
+  const isBroker = manifest.serves.some(isMessaging);
+  const consumes = manifest.calls.some(isMessaging);
   const canStart = manifest.calls.length > 0 || isBroker;
   const canEnd = manifest.serves.length > 0 || consumes;
 

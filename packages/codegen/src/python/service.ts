@@ -212,6 +212,12 @@ ${dep.pascal}Session = Annotated[AsyncSession, Depends(_${dep.ident}_session)]
         break;
     }
   }
+  if (!body.length) {
+    return `${doc(`FastAPI dependencies for ${ctx.node.id}. Use them as handler parameter types.
+
+There are none yet: connect ${ctx.node.id} to a database, cache, storage or service on the diagram.`)}
+`;
+  }
   return `${doc(`FastAPI dependencies for ${ctx.node.id}. Use them as handler parameter types.`)}
 ${pyImports([...imports, "from gen.resources import resources"])}
 ${/^(async def|def|class) /.test(body[0] ?? "") ? "\n\n" : "\n"}${body.join("\n\n\n")}
@@ -257,7 +263,7 @@ async def index() -> dict[str, str]:
     return {"service": "${ctx.node.id}", "status": "ok"}`);
 
   const emits = ctx.publishes.map((c) =>
-    c.kind === "amqp"
+    c.kind !== "kafka"
       ? `    await ${c.fn}(event, message_id=f"item.created:{item.id}")`
       : `    await ${c.fn}(event, key=str(item.id))`,
   );
@@ -354,7 +360,7 @@ async def get_item(item_id: int, session: ${sql.pascal}Session) -> ItemOut:
         : `    await ${c.fn}(event, session=session, key=str(item_id), message_id=f"item.deleted:{item_id}")`,
     );
     const directGone = direct.map((c) =>
-      c.kind === "amqp" ? `    await ${c.fn}(event, message_id=f"item.deleted:{item_id}")` : `    await ${c.fn}(event, key=str(item_id))`,
+      c.kind !== "kafka" ? `    await ${c.fn}(event, message_id=f"item.deleted:{item_id}")` : `    await ${c.fn}(event, key=str(item_id))`,
     );
     routes.push(`@router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_item(item_id: int, session: ${sql.pascal}Session${redis ? `, cache: ${redis.pascal}Redis` : ""}) -> None:
@@ -376,7 +382,7 @@ async def accept_event(body: dict[str, Any]) -> dict[str, str]:
     event_id = uuid.uuid4().hex
     event = {"id": event_id, **body}
 ${ctx.publishes
-  .map((c) => (c.kind === "amqp" ? `    await ${c.fn}(event, message_id=event_id)` : `    await ${c.fn}(event, key=event_id)`))
+  .map((c) => (c.kind !== "kafka" ? `    await ${c.fn}(event, message_id=event_id)` : `    await ${c.fn}(event, key=event_id)`))
   .join("\n")}
     return {"id": event_id}`);
   }

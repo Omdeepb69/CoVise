@@ -1,4 +1,4 @@
-import { edgeKey, type LiveSnapshot, type LiveStats, type NormalizedSystem } from "@covise/core";
+import { edgeKey, isMessagingEdge, type LiveSnapshot, type LiveStats, type NormalizedSystem } from "@covise/core";
 import type { PyService } from "@covise/codegen";
 import { edgeRef, lookup, routeMatches, type EdgeRef } from "./drift.js";
 import type { Facts } from "./facts.js";
@@ -110,9 +110,9 @@ export function lensesFor(
     for (const index of symbol.edges) {
       const edge = system.edges.find((e) => e.index === index);
       // A dependency on a broker also stands for consume edges: only the publish ones are this code's.
-      if (!edge || ((edge.protocol === "amqp" || edge.protocol === "kafka") && edge.config.mode !== "publish")) continue;
+      if (!edge || (isMessagingEdge(edge) && edge.config.mode !== "publish")) continue;
       if (symbol.kind === "publisher" || edge.protocol === "http" || symbol.channel === undefined) {
-        entry.edges.set(index, edge.protocol === "amqp" || edge.protocol === "kafka" ? "msg" : "req");
+        entry.edges.set(index, isMessagingEdge(edge) ? "msg" : "req");
       }
     }
     if (entry.edges.size) byFunction.set(u.function, entry);

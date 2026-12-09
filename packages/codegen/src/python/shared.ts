@@ -50,6 +50,7 @@ export function requirements(ctx: PythonContext): string {
   }
   if (has(ctx, "redis")) reqs.push("redis>=5.2,<7");
   if (has(ctx, "mongo")) reqs.push("pymongo>=4.13,<5");
+  if (has(ctx, "nats")) reqs.push("nats-py>=2.10,<3");
   if (has(ctx, "amqp")) reqs.push("aio-pika>=9.5,<10");
   // A read model imports aiokafka even before a topic is connected.
   if (has(ctx, "kafka") || ctx.kind === "projection") reqs.push("aiokafka>=0.12,<1");
@@ -359,6 +360,30 @@ export function resourcesPy(ctx: PythonContext): string {
     async with engine.connect() as connection:
         await connection.execute(text("SELECT 1"))`);
         }
+        break;
+      }
+      case "nats": {
+        imports.add("import nats");
+        imports.add("from nats.aio.client import Client as NatsClient");
+        imports.add("from nats.js import JetStreamContext");
+        fromGen.add("from gen.nats import declare_stream");
+        prop(p, "NatsClient", id);
+        prop(`${p}_js`, "JetStreamContext", id);
+        const maxAge = Number(dep.target.config.maxAgeHours ?? 24) * 3600;
+        const maxBytes = Number(dep.target.config.maxMbPerStream ?? 256) * 1024 * 1024;
+        const subjects = [...new Set([...ctx.publishes, ...ctx.consumes].filter((c) => c.kind === "nats" && c.broker === id).map((c) => c.name))].sort();
+        start.push(`        ${p} = await connect_with_retry(
+            "${id}",
+            lambda: nats.connect(settings.${p}_url, name=settings.service_name, max_reconnect_attempts=-1),
+        )
+        self._${p} = ${p}
+        self._${p}_js = ${p}.jetstream()${subjects
+          .map((s) => `
+        await declare_stream(self._${p}_js, "${s}", max_age_s=${maxAge}, max_bytes=${maxBytes})`)
+          .join("")}`);
+        stop.push(`        if self._${p} is not None:
+            await self._${p}.drain()`);
+        checks.push(`        checks["${id}"] = "ok" if self.${p}.is_connected else "disconnected"`);
         break;
       }
       case "mongo": {
@@ -708,6 +733,19 @@ export function messagingPy(ctx: PythonContext): string {
     Consumed by: ${c.peers.join(", ") || "nobody yet (Covise lint: no-consumer)"}.
     """
     return await stage(session, "${c.key}", ${c.kind === "amqp" ? "payload" : "value"}, message_id=message_id${c.kind === "kafka" ? ", key=key" : ""})`);
+      continue;
+    }
+    if (c.kind === "nats") {
+      genImports.add("from gen.nats import publish_json");
+      parts.push(`async def ${c.fn}(payload: Mapping[str, Any], *, message_id: str | None = None) -> str:
+    """Publish one message to subject "${c.name}" on ${c.broker}, once JetStream has stored it.
+
+    Consumed by: ${c.peers.join(", ") || "nobody yet (Covise lint: no-consumer)"}. Each of them gets it once.
+    Pass a stable message_id (for example "order-created:42"): a repeat within 2 minutes is dropped.
+    """
+    return await publish_json(
+        resources.${dep.ident}_js, "${c.name}", payload, peer="${c.broker}", message_id=message_id
+    )`);
       continue;
     }
     if (c.kind === "amqp") {

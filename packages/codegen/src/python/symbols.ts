@@ -86,6 +86,10 @@ export function pythonSymbols(system: NormalizedSystem): PyService[] {
           resource(dep.ident);
           resource(`${dep.ident}_channel`);
           break;
+        case "nats":
+          resource(dep.ident);
+          resource(`${dep.ident}_js`);
+          break;
         case "kafka":
           resource(`${dep.ident}_producer`);
           break;

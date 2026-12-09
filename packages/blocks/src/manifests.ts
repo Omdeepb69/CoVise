@@ -108,7 +108,7 @@ export const fastapiService = {
   technology: "Python · FastAPI · Uvicorn",
   description: "Stateless HTTP service. Business logic lives in app/, wiring to every dependency is generated in gen/.",
   serves: ["http"],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "nats"],
   config: z.object({
     replicas: replicas(2),
     processes: z
@@ -188,7 +188,7 @@ export const worker = {
   technology: "Python · asyncio",
   description: "Consumes queues and topics and runs slow or deferred work outside the request path.",
   serves: [],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "nats"],
   config: z.object({
     replicas: replicas(1),
     memoryMb: memoryMb(256),
@@ -547,6 +547,54 @@ export const rabbitmq = {
   },
 } satisfies BlockManifest;
 
+export const nats = {
+  type: "nats",
+  label: "NATS",
+  category: "messaging",
+  icon: "queue",
+  defaultId: "bus",
+  technology: "NATS 2.11 · JetStream",
+  description: "Lightweight messaging on subjects. JetStream keeps messages in streams, so each consuming block gets every one, at least once.",
+  serves: ["nats"],
+  calls: [],
+  config: z.object({
+    maxAgeHours: z
+      .number()
+      .min(1)
+      .max(8760)
+      .default(24)
+      .meta({ title: "Retention (hours)", description: "How long a stream keeps messages, read or not. A consumer that is down longer than this loses what it missed." }),
+    maxMbPerStream: z
+      .number()
+      .int()
+      .min(16)
+      .max(100000)
+      .default(256)
+      .meta({ title: "Max MB per stream", description: "When a stream is full, its oldest messages are dropped.", group: "advanced" }),
+    memoryMb: memoryMb(256, 128),
+  }),
+  learn: {
+    summary:
+      "NATS routes messages by subject (orders.created), with almost no setup. Core NATS is fire-and-forget: a message nobody is listening for is gone. JetStream adds streams that store messages, and durable consumers that track what each reader has acknowledged, which is what makes retries and catching up after a crash possible.",
+    useWhen: [
+      "Lightweight messaging between services, with little to operate",
+      "Fan-out: several kinds of consumer each need every message",
+      "Request/reply and edge or IoT messaging, where NATS is small and fast",
+    ],
+    avoidWhen: [
+      "Long-term event history replayed by many consumers at very high volume: Kafka's partitioned log is built for that",
+      "Complex routing rules and per-message priorities: RabbitMQ has them built in",
+    ],
+    pitfalls: [
+      "Core NATS without JetStream drops messages when no subscriber is connected",
+      "Delivery is at-least-once: a handler that fails after its side effect runs again, so make it idempotent",
+      "Retention is by age and size: a consumer down longer than the retention silently misses messages",
+    ],
+    scaling:
+      "Add replicas to a consuming block: they share its durable consumer. Run a NATS cluster with stream replicas for availability; split hot subjects across streams.",
+  },
+} satisfies BlockManifest;
+
 export const kafka = {
   type: "kafka",
   label: "Apache Kafka",
@@ -836,4 +884,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, websocketService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, websocketService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, nats, kafka, objectStorage, externalApi];

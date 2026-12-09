@@ -1,8 +1,8 @@
-import type { NormalizedEdge, NormalizedNode, NormalizedSystem } from "@covise/core";
+import { channelOf, isMessagingEdge, viaOutbox, type MessagingProtocol, type NormalizedEdge, type NormalizedNode, type NormalizedSystem } from "@covise/core";
 import { pyIdent } from "../naming.js";
 
 export interface Channel {
-  kind: "amqp" | "kafka";
+  kind: MessagingProtocol;
   broker: string;
   name: string;
   fn: string;
@@ -21,14 +21,13 @@ function collect(system: NormalizedSystem, node: NormalizedNode, mode: "publish"
   const map = new Map<string, Channel>();
   for (const edge of system.edges) {
     if (edge.from !== node.id) continue;
-    if (edge.protocol !== "amqp" && edge.protocol !== "kafka") continue;
-    if (edge.config.mode !== mode) continue;
-    const name = edge.protocol === "amqp" ? edge.config.queue : edge.config.topic;
+    if (!isMessagingEdge(edge) || edge.config.mode !== mode) continue;
+    const name = channelOf(edge)!;
     const key = `${edge.protocol}:${edge.to}:${name}`;
     const existing = map.get(key);
     if (existing) {
       existing.edges.push(edge);
-      existing.outbox ||= mode === "publish" && edge.config.delivery === "outbox";
+      existing.outbox ||= viaOutbox(edge);
       continue;
     }
     const opposite = mode === "publish" ? "consume" : "publish";
@@ -37,9 +36,9 @@ function collect(system: NormalizedSystem, node: NormalizedNode, mode: "publish"
         (e) =>
           e.to === edge.to &&
           e.protocol === edge.protocol &&
-          (e.protocol === "amqp" || e.protocol === "kafka") &&
+          isMessagingEdge(e) &&
           e.config.mode === opposite &&
-          (e.protocol === "amqp" ? e.config.queue : e.config.topic) === name,
+          channelOf(e) === name,
       )
       .map((e) => e.from);
     map.set(key, {
@@ -49,10 +48,10 @@ function collect(system: NormalizedSystem, node: NormalizedNode, mode: "publish"
       fn: `${prefix}_${pyIdent(name)}`,
       edges: [edge],
       partitions: edge.protocol === "kafka" ? edge.config.partitions : 1,
-      prefetch: edge.protocol === "amqp" ? edge.config.prefetch : 1,
+      prefetch: edge.protocol === "kafka" ? 1 : edge.config.prefetch,
       maxRetries: edge.config.maxRetries,
       peers: [...new Set(peers)].sort(),
-      outbox: mode === "publish" && edge.config.delivery === "outbox",
+      outbox: viaOutbox(edge),
       key,
     });
   }

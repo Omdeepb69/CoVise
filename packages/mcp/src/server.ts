@@ -175,7 +175,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
       inputSchema: {
         from: z.string(),
         to: z.string(),
-        protocol: z.string().optional().describe("http, sql, redis, amqp, kafka or s3 when several fit"),
+        protocol: z.string().optional().describe("http, sql, redis, amqp, kafka, nats, s3, mongo or ws when several fit"),
         config: z.record(z.string(), scalar).optional().describe("Connection options, see list_blocks connection_options"),
       },
     },
@@ -191,7 +191,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
     "disconnect",
     {
       title: "Remove a connection",
-      description: "Remove the connection from -> to. name picks the queue or topic when there are several.",
+      description: "Remove the connection from -> to. name picks the queue, topic or subject when there are several.",
       inputSchema: { from: z.string(), to: z.string(), name: z.string().optional() },
       annotations: { destructiveHint: true },
     },
@@ -203,7 +203,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
     {
       title: "Change a setting",
       description:
-        "Set one config field of a block (pass block) or of a connection (pass from and to, and name for a queue or topic when there are several). value null restores the default.",
+        "Set one config field of a block (pass block) or of a connection (pass from and to, and name for a queue, topic or subject when there are several). value null restores the default.",
       inputSchema: {
         block: z.string().optional(),
         from: z.string().optional(),

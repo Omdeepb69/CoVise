@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "ws"] as const;
+export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "ws", "nats"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
 export interface ProtocolInfo {
@@ -40,6 +40,12 @@ export const PROTOCOL_INFO: Record<Protocol, ProtocolInfo> = {
     style: "async",
     glyph: "triangle",
     description: "Append-only partitioned log. Consumers track offsets and can replay history.",
+  },
+  nats: {
+    label: "NATS",
+    style: "async",
+    glyph: "diamond",
+    description: "Messages on a subject, kept in a JetStream stream. Each consuming block gets every message once, shared among its replicas.",
   },
   ws: {
     label: "WebSocket",
@@ -230,6 +236,30 @@ export const wsEdgeConfig = z.object({
     }),
 });
 
+export const natsEdgeConfig = z.object({
+  mode: z
+    .enum(["publish", "consume"])
+    .default("publish")
+    .meta({ title: "Mode", description: "Publish sends messages to the subject; consume receives them through this block's durable consumer." }),
+  subject: identifier
+    .default("jobs")
+    .meta({ title: "Subject", description: "Dots separate tokens (orders.created). A JetStream stream keeps the subject's messages; failed ones go to <subject>.dlq." }),
+  prefetch: z
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .default(10)
+    .meta({ title: "Max ack pending", description: "Messages a consumer may hold unacknowledged, across its replicas. Higher means more throughput and more redelivery on crash.", group: "advanced" }),
+  maxRetries: z
+    .number()
+    .int()
+    .min(0)
+    .max(20)
+    .default(3)
+    .meta({ title: "Max retries", description: "Failed messages are redelivered with backoff, then dead-lettered.", group: "advanced" }),
+});
+
 export const EDGE_CONFIG = {
   http: httpEdgeConfig,
   sql: sqlEdgeConfig,
@@ -239,6 +269,7 @@ export const EDGE_CONFIG = {
   s3: s3EdgeConfig,
   mongo: mongoEdgeConfig,
   ws: wsEdgeConfig,
+  nats: natsEdgeConfig,
 } satisfies Record<Protocol, z.ZodObject>;
 
 export interface EdgeConfigMap {
@@ -250,4 +281,10 @@ export interface EdgeConfigMap {
   s3: z.output<typeof s3EdgeConfig>;
   mongo: z.output<typeof mongoEdgeConfig>;
   ws: z.output<typeof wsEdgeConfig>;
+  nats: z.output<typeof natsEdgeConfig>;
 }
+
+/** Connection types that carry messages through a broker, published by one block and consumed by others. */
+export const MESSAGING = ["amqp", "kafka", "nats"] as const;
+export type MessagingProtocol = (typeof MESSAGING)[number];
+export const isMessaging = (p: string): p is MessagingProtocol => (MESSAGING as readonly string[]).includes(p);

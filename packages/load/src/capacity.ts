@@ -1,4 +1,4 @@
-import { edgeKey, type LiveSnapshot, type NormalizedSystem } from "@covise/core";
+import { channelOf, edgeKey, isMessagingEdge, type LiveSnapshot, type NormalizedSystem } from "@covise/core";
 import type { Scenario } from "./scenario.js";
 
 /** Where a number in a formula comes from. */
@@ -230,13 +230,13 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
 
     // Messages: produced per request, drained by consumers.
     for (const e of system.edges) {
-      if (e.from !== id || (e.protocol !== "amqp" && e.protocol !== "kafka")) continue;
+      if (e.from !== id || !isMessagingEdge(e)) continue;
       const producing = routes.filter((r) => r.reaches.includes(e.to)).reduce((a, r) => a + r.share, 0);
       if (!producing) continue;
-      const topic = (e.config as { queue?: string; topic?: string }).queue ?? (e.config as { topic?: string }).topic;
+      const topic = channelOf(e);
       for (const c of system.edges) {
-        if (c.to !== e.to || c.from === id || (c.config as { mode?: string }).mode !== "consume") continue;
-        if (((c.config as { queue?: string; topic?: string }).queue ?? (c.config as { topic?: string }).topic) !== topic) continue;
+        if (c.to !== e.to || c.from === id || !isMessagingEdge(c) || c.config.mode !== "consume") continue;
+        if (channelOf(c) !== topic) continue;
         const consumer = node(c.from);
         const handled = snapshot.nodes[c.from]?.inbound;
         if (!consumer || !handled?.count) {
@@ -252,6 +252,12 @@ export function estimateCapacity(system: NormalizedSystem, scenario: Scenario, s
           parallel = replicasC * prefetch;
           how = `${parallel} messages at once (${replicasC} × prefetch ${prefetch})`;
           inputs.push({ name: `${c.from} prefetch`, value: prefetch, source: "config" });
+        } else if (c.protocol === "nats") {
+          // JetStream caps unacknowledged messages per durable consumer, which its replicas share.
+          const pending = c.config.prefetch;
+          parallel = Math.min(replicasC * pending, pending);
+          how = `${parallel} messages at once (max ack pending ${pending}, shared by ${replicasC} replicas)`;
+          inputs.push({ name: `${c.from} max ack pending`, value: pending, source: "config" });
         } else {
           const partitions = Number((e.config as { partitions?: number }).partitions ?? 1);
           parallel = Math.min(replicasC, partitions);

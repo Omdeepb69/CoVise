@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyOps, lint, normalize, parseSystem, type Diagnostic, type NormalizedSystem, type Op, type SystemModel } from "@covise/core";
+import { applyOps, channelOf, lint, normalize, parseSystem, type Diagnostic, type NormalizedSystem, type Op, type SystemModel } from "@covise/core";
 import { registry } from "@covise/blocks";
 import { generate, writeFiles, type WriteReport } from "@covise/codegen";
 
@@ -105,15 +105,15 @@ export class Project {
 
   /**
    * The index of the connection from -> to. When there are several (two queues on one broker),
-   * name picks the one whose queue or topic is name.
+   * name picks the one whose queue, topic or subject is name.
    */
   edgeIndex(from: string, to: string, name?: string): number {
     const system = this.system();
     let matches = system.edges.filter((e) => e.from === from && e.to === to);
-    if (name !== undefined) matches = matches.filter((e) => "queue" in e.config ? e.config.queue === name : "topic" in e.config ? e.config.topic === name : false);
+    if (name !== undefined) matches = matches.filter((e) => channelOf(e) === name);
     if (!matches.length) throw new ToolError(`No connection from ${from} to ${to}${name ? ` for ${name}` : ""}.`);
     if (matches.length > 1) {
-      const names = matches.map((e) => ("queue" in e.config ? e.config.queue : "topic" in e.config ? e.config.topic : `#${e.index}`)).join(", ");
+      const names = matches.map((e) => channelOf(e) ?? `#${e.index}`).join(", ");
       throw new ToolError(`${from} has ${matches.length} connections to ${to} (${names}). Pass name to pick one.`);
     }
     return matches[0]!.index;

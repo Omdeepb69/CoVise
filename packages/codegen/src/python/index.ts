@@ -25,6 +25,7 @@ import {
   type PythonContext,
   type PythonKind,
 } from "./shared.js";
+import { natsPy } from "./nats.js";
 import { HEARTBEAT_FILE, workerFiles } from "./worker.js";
 import { sagaFiles } from "./saga.js";
 import { projectionFiles } from "./projection.js";
@@ -68,6 +69,7 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
     file(ctx, "gen/resources.py", resourcesPy(ctx)),
     file(ctx, "gen/telemetry.py", telemetryPy(ctx)),
     ...(has("amqp") ? [file(ctx, "gen/amqp.py", amqpPy())] : []),
+    ...(has("nats") ? [file(ctx, "gen/nats.py", natsPy())] : []),
     ...(has("kafka") ? [file(ctx, "gen/kafka.py", kafkaPy())] : []),
     ...(ctx.publishes.length ? [file(ctx, "gen/messaging.py", messagingPy(ctx))] : []),
     ...(has("s3") ? [file(ctx, "gen/storage.py", storagePy())] : []),

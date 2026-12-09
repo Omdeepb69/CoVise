@@ -1,4 +1,4 @@
-import type { NormalizedEdge, NormalizedSystem, Protocol } from "@covise/core";
+import { channelOf as edgeChannel, isMessaging, isMessagingEdge, type NormalizedEdge, type NormalizedSystem, type Protocol } from "@covise/core";
 import type { Span } from "./otlp.js";
 
 /** One direction of traffic between two blocks, as the diagram stores it (client to server). */
@@ -38,6 +38,7 @@ export function protocolOfAttributes(a: Span["attributes"]): Protocol | undefine
   const messaging = a["messaging.system"];
   if (messaging === "kafka") return "kafka";
   if (messaging === "rabbitmq") return "amqp";
+  if (messaging === "nats") return "nats";
   const db = a["db.system.name"] ?? a["db.system"];
   if (db === "redis") return "redis";
   if (db === "postgresql" || db === "mysql") return "sql";
@@ -61,7 +62,7 @@ export function outboundFlow(span: Span): Flow | undefined {
   const peer = peerOf(span);
   const protocol = protocolOf(span);
   if (!peer || !protocol || peer === span.node) return undefined;
-  if (protocol === "amqp" || protocol === "kafka") {
+  if (isMessaging(protocol)) {
     const channel = String(span.attributes["messaging.destination.name"] ?? "") || undefined;
     return { from: span.node, to: peer, protocol, mode: span.kind === "consumer" ? "consume" : "publish", channel };
   }
@@ -69,15 +70,13 @@ export function outboundFlow(span: Span): Flow | undefined {
 }
 
 function channelOf(edge: NormalizedEdge): { mode?: string; channel?: string } {
-  if (edge.protocol === "amqp") return { mode: edge.config.mode, channel: edge.config.queue };
-  if (edge.protocol === "kafka") return { mode: edge.config.mode, channel: edge.config.topic };
-  return {};
+  return isMessagingEdge(edge) ? { mode: edge.config.mode, channel: edgeChannel(edge) } : {};
 }
 
 /** The edge on the diagram that carries this flow, if one does. */
 export function matchEdge(system: NormalizedSystem, flow: Flow): NormalizedEdge | undefined {
   const candidates = system.edges.filter((e) => e.from === flow.from && e.to === flow.to && e.protocol === flow.protocol);
-  if (flow.protocol !== "amqp" && flow.protocol !== "kafka") return candidates[0];
+  if (!isMessaging(flow.protocol)) return candidates[0];
   return (
     candidates.find((e) => {
       const c = channelOf(e);

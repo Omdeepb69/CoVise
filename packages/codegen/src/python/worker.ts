@@ -1,4 +1,5 @@
 import { doc, file, type PythonContext } from "./shared.js";
+import { NATS_CONSUMER } from "./nats.js";
 import { pyImports } from "./imports.js";
 import type { GeneratedFile } from "../types.js";
 import type { Channel } from "./channels.js";
@@ -40,6 +41,7 @@ class MessageContext:
 function consumersPy(ctx: PythonContext): string {
   const amqp = ctx.consumes.filter((c) => c.kind === "amqp");
   const kafka = ctx.consumes.filter((c) => c.kind === "kafka");
+  const nats = ctx.consumes.filter((c) => c.kind === "nats");
   const parts: string[] = [];
   const imports = new Set<string>([
     "import asyncio",
@@ -150,6 +152,16 @@ def _backoff(attempt: int) -> float:
     finally:
         await queue.cancel(tag)
         await channel.close()`);
+  }
+
+  if (nats.length) {
+    imports.add("import contextlib");
+    imports.add("from nats.aio.msg import Msg");
+    imports.add("from nats.errors import TimeoutError as NatsTimeoutError");
+    imports.add("from nats.js import JetStreamContext");
+    imports.add("from nats.js.api import AckPolicy, ConsumerConfig");
+    gen.add("from gen.nats import stream_name");
+    parts.push(NATS_CONSUMER);
   }
 
   if (kafka.length) {
@@ -296,7 +308,18 @@ function mainPy(ctx: PythonContext): string {
   const tasks: string[] = [];
   for (const c of ctx.consumes) {
     const dep = ctx.deps.find((d) => d.target.id === c.broker && d.protocol === c.kind)!;
-    if (c.kind === "amqp") {
+    if (c.kind === "nats") {
+      tasks.push(`consume_subject(
+                resources.${dep.ident}_js,
+                "${c.name}",
+                handlers.${c.fn},
+                durable="${ctx.node.id}",
+                peer="${c.broker}",
+                prefetch=${c.prefetch},
+                max_retries=${c.maxRetries},
+                stop=stop,
+            )`);
+    } else if (c.kind === "amqp") {
       tasks.push(`consume_queue(
                 resources.${dep.ident},
                 "${c.name}",
@@ -321,6 +344,7 @@ function mainPy(ctx: PythonContext): string {
   }
   const consumerImports = [
     ...(ctx.consumes.some((c) => c.kind === "amqp") ? ["consume_queue"] : []),
+    ...(ctx.consumes.some((c) => c.kind === "nats") ? ["consume_subject"] : []),
     ...(ctx.consumes.some((c) => c.kind === "kafka") ? ["consume_topic"] : []),
   ];
   return `${doc(`Worker entrypoint for ${ctx.node.id}.
@@ -412,7 +436,7 @@ function handlersPy(ctx: PythonContext): string {
 
 function handlerFn(c: Channel): string {
   return `async def ${c.fn}(payload: dict[str, Any], ctx: MessageContext) -> None:
-    """One ${c.kind === "amqp" ? "message from queue" : "record from topic"} "${c.name}" on ${c.broker}${c.peers.length ? `, published by ${c.peers.join(", ")}` : ""}.
+    """One ${c.kind === "amqp" ? "message from queue" : c.kind === "nats" ? "message on subject" : "record from topic"} "${c.name}" on ${c.broker}${c.peers.length ? `, published by ${c.peers.join(", ")}` : ""}.
 
     Raise to retry (with backoff, up to ${c.maxRetries} times) and then dead-letter.
     """

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { registry } from "@covise/blocks";
-import { applyOps, lint, normalize, parseSystem, uniqueId, type SystemModel } from "../src/index.js";
+import { applyOps, channelOf, lint, normalize, parseSystem, resolveConnection, suggestChannel, uniqueId, type SystemModel } from "../src/index.js";
 
 const base = `# my architecture
 version: 1
@@ -217,6 +217,28 @@ layout: {}
     expect(lintOf(yaml("  - { from: gateway, to: realtime }\n  - { from: realtime, to: cache }")).filter((d) => d.code.startsWith("websocket"))).toEqual([]);
     expect(lintOf(yaml("  - { from: realtime, to: cache }")).map((d) => d.code)).toContain("websocket-unreachable");
     expect(lintOf(yaml("  - { from: gateway, to: realtime, config: { path: / } }")).map((d) => d.code)).toContain("duplicate-route");
+  });
+
+  it("treats NATS like the other brokers: workers consume, services publish, a subject without a consumer is reported", () => {
+    const worker = registry.get("worker")!;
+    const api = registry.get("fastapi-service")!;
+    const bus = registry.get("nats")!;
+    expect(resolveConnection(worker, bus)).toEqual({ from: "source", protocol: "nats", mode: "consume" });
+    expect(resolveConnection(api, bus)).toEqual({ from: "source", protocol: "nats", mode: "publish" });
+    const parsed = parseSystem(`version: 1
+name: jobs
+nodes:
+  api: { type: fastapi-service }
+  bus: { type: nats }
+edges:
+  - { from: api, to: bus, config: { subject: orders.created } }
+layout: {}
+`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const system = normalize(parsed.model, registry);
+    expect(channelOf(system.edges[0]!)).toBe("orders.created");
+    expect(lint(system).find((d) => d.code === "no-consumer")?.message).toBe('api publishes to subject "orders.created" on bus, but nothing consumes it.');
+    expect(suggestChannel(system, "bus", "nats", "consume")).toBe("orders.created");
   });
 
   it("counts PgBouncer's pool, not its clients, against the database, and reports a pooler without a database", () => {

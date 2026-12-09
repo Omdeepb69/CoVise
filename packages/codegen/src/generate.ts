@@ -1,6 +1,6 @@
 import { lint, normalize, type BlockRegistry, type Diagnostic, type NormalizedNode, type NormalizedSystem, type SystemModel } from "@covise/core";
 import { stringify } from "yaml";
-import { kafkaBlock, mongodbBlock, mysqlBlock, nginxBlock, objectStorageBlock, pgbouncerBlock, postgresBlock, postgresReplicaBlock, rabbitmqBlock, redisBlock } from "./infra.js";
+import { kafkaBlock, mongodbBlock, mysqlBlock, natsBlock, nginxBlock, objectStorageBlock, pgbouncerBlock, postgresBlock, postgresReplicaBlock, rabbitmqBlock, redisBlock } from "./infra.js";
 import { GENERATED_HEADER } from "./naming.js";
 import { externalApiBlock } from "./external.js";
 import { pythonBlock } from "./python/index.js";
@@ -50,6 +50,7 @@ export const GENERATORS: Record<string, BlockGenerator> = {
   postgres: postgresBlock,
   mysql: mysqlBlock,
   mongodb: mongodbBlock,
+  nats: natsBlock,
   pgbouncer: pgbouncerBlock,
   "postgres-replica": postgresReplicaBlock,
   redis: redisBlock,

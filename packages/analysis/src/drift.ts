@@ -1,4 +1,4 @@
-import type { NormalizedEdge, NormalizedSystem, Severity } from "@covise/core";
+import { channelOf, isMessagingEdge, type NormalizedEdge, type NormalizedSystem, type Severity } from "@covise/core";
 import type { PyService, PySymbol } from "@covise/codegen";
 import type { CallFact, Facts, RouteFact, ServiceFacts } from "./facts.js";
 
@@ -29,7 +29,7 @@ const ALWAYS_SERVED = [
 ];
 
 export function edgeRef(e: NormalizedEdge): EdgeRef {
-  const channel = "queue" in e.config ? e.config.queue : "topic" in e.config ? e.config.topic : undefined;
+  const channel = channelOf(e);
   return { index: e.index, from: e.from, to: e.to, protocol: e.protocol, ...(channel ? { channel } : {}) };
 }
 
@@ -162,7 +162,7 @@ export function codeFindings(system: NormalizedSystem, services: PyService[], fa
           e.from === service.id &&
           (service.kind === "saga"
             ? e.protocol === "http"
-            : CODE_PROTOCOLS.has(e.protocol) || ((e.protocol === "amqp" || e.protocol === "kafka") && e.config.mode === "publish")),
+            : CODE_PROTOCOLS.has(e.protocol) || (isMessagingEdge(e) && e.config.mode === "publish")),
       );
       for (const e of expected) {
         if (used.has(e.index)) continue;

@@ -600,3 +600,44 @@ export function mongodbBlock(_: NormalizedSystem, node: NormalizedNode): BlockOu
     },
   };
 }
+
+export const NATS_IMAGE = "nats:2.11-alpine";
+export const NATS_EXPORTER_IMAGE = "natsio/prometheus-nats-exporter:0.17.3";
+export const NATS_EXPORTER_PORT = 7777;
+
+/**
+ * NATS with JetStream, storing streams on a volume. The exporter beside it turns the server's
+ * monitoring endpoint into Prometheus metrics, so the backlog is read from the server: it stays
+ * visible while every consumer is down, which is when it matters.
+ */
+export function natsBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: NATS_IMAGE,
+        command: ["--name", node.id, "-js", "-sd", "/data", "-m", "8222"],
+        volumes: [`${node.id}-data:/data`],
+        healthcheck: {
+          test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:8222/healthz?js-enabled-only=true' || exit 1"],
+          interval: "5s",
+          timeout: "3s",
+          retries: 20,
+          start_period: "5s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+      [`${node.id}-exporter`]: {
+        image: NATS_EXPORTER_IMAGE,
+        command: ["-jsz=all", "-port", String(NATS_EXPORTER_PORT), `http://${node.id}:8222`],
+        depends_on: { [node.id]: { condition: "service_healthy" } },
+        restart: "unless-stopped",
+        labels: { ...labels(node), "dev.covise.role": "exporter" },
+        deploy: { resources: { limits: { memory: "64m" } } },
+      },
+    },
+  };
+}

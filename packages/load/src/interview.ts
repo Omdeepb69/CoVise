@@ -32,7 +32,7 @@ const typeOf = (s: NormalizedSystem, id: string) => node(s, id)?.type;
 const edgesBetween = (s: NormalizedSystem, from: string[], to: string[]) => s.edges.filter((e) => from.includes(typeOf(s, e.from) ?? "") && to.includes(typeOf(s, e.to) ?? ""));
 const list = (ns: { id: string }[]) => ns.map((n) => n.id).join(", ");
 const SERVICES = ["fastapi-service", "saga", "read-model"];
-const BROKERS = ["rabbitmq", "kafka"];
+const BROKERS = ["rabbitmq", "kafka", "nats"];
 
 const has = (title: string, why: string, id: string, types: string[], label: string): RubricItem => ({
   id,

@@ -112,6 +112,35 @@ layout: {}
     expect(snap.nodes.realtime!.gauges!.find((g) => g.label === "Open sockets")).toMatchObject({ value: "5", hint: "WebSockets held right now, across 2 processes." });
   });
 
+  it("shows a NATS backlog per subject and consuming block, from the server's metrics", () => {
+    const jobs = parseSystem(`version: 1
+name: jobs
+nodes:
+  api: { type: fastapi-service }
+  bus: { type: nats }
+  worker: { type: worker }
+edges:
+  - { from: api, to: bus, config: { subject: orders.created } }
+  - { from: worker, to: bus, config: { mode: consume, subject: orders.created } }
+layout: {}
+`);
+    if (!jobs.ok) throw new Error(jobs.error);
+    const now = 1_800_000_000_000;
+    const store = new LiveStore({ windowSec: 600, retentionSec: 900 }, now - 60_000);
+    store.setSystem(normalize(jobs.model, registry));
+    store.running = true;
+    const point = (name: string, value: number, attributes: Record<string, string>) => ({ node: "bus", name, attributes, value, at: now - 500 });
+    const consumer = { stream_name: "ORDERS_CREATED", consumer_name: "worker" };
+    store.ingestMetrics([
+      point("jetstream_consumer_num_pending", 20, consumer),
+      point("jetstream_consumer_num_ack_pending", 3, consumer),
+      point("jetstream_consumer_num_waiting", 0, consumer),
+      point("jetstream_stream_total_messages", 23, { stream_name: "ORDERS_CREATED" }),
+      point("jetstream_stream_total_messages", 1, { stream_name: "ORDERS_CREATED_DLQ" }),
+    ]);
+    expect(store.snapshot(now).nodes.bus!.queues).toEqual([{ name: "orders.created → worker", ready: 20, unacked: 3, consumers: 0, dead: 1 }]);
+  });
+
   it("counts the gateway hop even when the parent span arrives after the child", () => {
     const { store, spans, last } = shopStore();
     const gateway = spans.filter((s) => s.node === "gateway");
