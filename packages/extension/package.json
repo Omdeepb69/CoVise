@@ -2,7 +2,7 @@
   "name": "covise",
   "displayName": "Covise: System Design Studio",
   "description": "Draw your architecture, generate production-ready Python services and infrastructure, and learn system design as you build.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "covise",
   "icon": "media/icon.png",
   "galleryBanner": {
