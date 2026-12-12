@@ -72,8 +72,8 @@ try {
   check("the design has no errors or warnings about the replica", !lint.some((d) => d.code.startsWith("replica")), JSON.stringify(lint));
   await call("generate");
   const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
-  check("api reads from the replica with the primary's credentials", compose.includes("REPLICA_URL: postgresql+asyncpg://app:app-dev-password@replica:5432/app"), "");
-  check("migrations still go to the primary only", /api-migrate:[\s\S]*?DB_URL: postgresql\+asyncpg:\/\/app:app-dev-password@db:5432\/app/.test(compose) && !/api-migrate:[\s\S]*?REPLICA_URL[\s\S]*?\n  api:/.test(compose), "");
+  check("api reads from the replica with the primary's credentials", compose.includes("REPLICA_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@replica:5432/app"), "");
+  check("migrations still go to the primary only", /api-migrate:[\s\S]*?DB_URL: postgresql\+asyncpg:\/\/app:\$\{DB_PASSWORD:-app-dev-password\}@db:5432\/app/.test(compose) && !/api-migrate:[\s\S]*?REPLICA_URL[\s\S]*?\n  api:/.test(compose), "");
   const run = await runUntilUp(call);
   check("the system runs", run.phase === "running", JSON.stringify(run).slice(0, 1500));
 

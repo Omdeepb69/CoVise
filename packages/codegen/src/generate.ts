@@ -141,6 +141,8 @@ export function generate(model: SystemModel, registry: BlockRegistry): GenerateR
     owner: "generated",
     content: `# ${GENERATED_HEADER}\n# Start everything: docker compose up -d --build --wait\n${stringify(compose, { lineWidth: 0, aliasDuplicateObjects: false })}`,
   });
+  const example = envExample(files.at(-1)!.content);
+  if (example) files.push({ path: ".env.example", owner: "generated", content: example });
   files.push({ path: "README.md", owner: "scaffold", content: readme(system) });
   files.push({ path: ".gitignore", owner: "scaffold", content: "__pycache__/\n*.pyc\n.venv/\n.env\n" });
   files.push({
@@ -186,5 +188,35 @@ ${port ? `\nThen open http://localhost:${port}.\n` : ""}
 ## Blocks
 
 ${system.nodes.map((n) => `- **${n.id}**: ${n.manifest.label} (${n.manifest.technology})`).join("\n")}
+`;
+}
+
+/**
+ * Every variable the compose file reads, with what it falls back to: copy to .env (git-ignored)
+ * and set real values before anyone else can reach the system.
+ */
+function envExample(compose: string): string | undefined {
+  const vars = new Map<string, { fallback?: string; required?: string }>();
+  for (const m of compose.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*)|:\?([^}]*))\}/g)) {
+    const [, name, fallback, required] = m;
+    // Covise's own live-view wiring, set by the extension: not the project's to choose.
+    if (!name || name.startsWith("COVISE_")) continue;
+    vars.set(name, fallback !== undefined ? { fallback } : { required });
+  }
+  if (!vars.size) return undefined;
+  const lines = [...vars].sort(([a], [b]) => a.localeCompare(b)).map(([name, v]) =>
+    v.required !== undefined
+      ? `# Required: ${v.required}\n${name}=`
+      : /PASSWORD|SECRET|KEY/.test(name)
+        ? `# Development default: ${v.fallback?.replace(/\$\$/g, "$") || "(empty)"}\n# ${name}=`
+        : `# ${name}=${v.fallback ?? ""}`,
+  );
+  return `# ${GENERATED_HEADER}
+# Variables docker-compose.yml reads. Copy this file to .env (git-ignored, never commit it),
+# uncomment a line and set a real value: docker compose reads .env on every start.
+# Unset, each falls back to the development default shown: fine on your laptop, not elsewhere.
+# Generate a secret with: openssl rand -hex 32 (letters and digits only: passwords go into connection URLs)
+
+${lines.join("\n\n")}
 `;
 }

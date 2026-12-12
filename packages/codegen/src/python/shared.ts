@@ -9,6 +9,7 @@ import type { GeneratedFile } from "../types.js";
 import type { Channel } from "./channels.js";
 import { pyImports } from "./imports.js";
 import { otelRequirements } from "./telemetry.js";
+import { authMode, authRequirements, authSettingsFields, forwardsAuth } from "./auth.js";
 
 export type PythonKind = "service" | "worker" | "saga" | "projection";
 
@@ -57,12 +58,13 @@ export function requirements(ctx: PythonContext): string {
   if (has(ctx, "s3")) reqs.push("boto3>=1.35,<2");
   // The saga engine imports httpx even before any participant is connected.
   if (has(ctx, "http") || ctx.kind === "saga") reqs.push("httpx>=0.28,<1");
+  reqs.push(...authRequirements(ctx));
   reqs.push(...otelRequirements(ctx));
   return `# ${GENERATED_HEADER}\n# Add your own packages to ../requirements.txt.\n${reqs.sort().join("\n")}\n`;
 }
 
 export function settingsPy(ctx: PythonContext): string {
-  const fields = ctx.deps.flatMap(settingsFields);
+  const fields = [...ctx.deps.flatMap(settingsFields), ...authSettingsFields(ctx)];
   return `${doc(`Configuration for ${ctx.node.id}, read from environment variables.
 
 Each field maps to an upper-case variable: db_url <- DB_URL. Docker Compose sets
@@ -510,7 +512,11 @@ export function resourcesPy(ctx: PythonContext): string {
           : inner;
         prop(p, "httpx.AsyncClient", id);
         // Third parties get their credentials; internal services get our request id. Never the other way round.
-        const extra = external ? authHeaders(dep) : `event_hooks={"request": [_propagate_request_id]}`;
+        // A service that checks tokens gets the caller's, so it knows who the user is.
+        const forward = !external && forwardsAuth(ctx) && authMode(dep.target) !== "none";
+        const extra = external
+          ? authHeaders(dep)
+          : `event_hooks={"request": [_propagate_request_id${forward ? ", _forward_authorization" : ""}]}`;
         start.push(`        self._${p} = httpx.AsyncClient(
             base_url=settings.${p}_base_url,
             timeout=httpx.Timeout(${(cfg.timeoutMs / 1000).toFixed(1)}, connect=${Math.min(2, cfg.timeoutMs / 1000).toFixed(1)}),
@@ -527,12 +533,28 @@ export function resourcesPy(ctx: PythonContext): string {
     if request_id:
         request.headers["X-Request-ID"] = request_id`);
         }
+        if (forward && !helpers.some((h) => h.includes("_forward_authorization"))) {
+          fromGen.add("from gen.middleware import current_authorization");
+          helpers.push(`async def _forward_authorization(request: "httpx.Request") -> None:
+    """Pass the caller's token on to internal services that check tokens. Never to third parties."""
+    authorization = current_authorization()
+    if authorization and "Authorization" not in request.headers:
+        request.headers["Authorization"] = authorization`);
+        }
         break;
       }
     }
   }
 
   const hasChecks = checks.length > 0;
+  // A block with no connections yet uses neither: unused imports would fail the linter.
+  const used = [...start, ...helpers].join("\n");
+  for (const [name, line] of [
+    ["connect_with_retry", "from gen.retry import connect_with_retry"],
+    ["settings.", "from gen.settings import settings"],
+  ] as const) {
+    if (!used.includes(name)) fromGen.delete(line);
+  }
   return `${doc(`Connections to every dependency drawn on the diagram for ${ctx.node.id}.
 
 Use the module-level \`resources\` object. Each attribute raises a clear error if
@@ -903,7 +925,8 @@ def run_offline() -> None:
 
 def _run(connection: Connection) -> None:
     # Quoted the way this database quotes names: "api" in PostgreSQL, \`api\` in MySQL.
-    connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {connection.dialect.identifier_preparer.quote_schema(SCHEMA)}"))${
+    schema = connection.dialect.identifier_preparer.quote_schema(SCHEMA)
+    connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))${
       covise.length
         ? `
     # Covise's own tables (${covise.map((t) => t.module).join(", ")}), created here so they never need a

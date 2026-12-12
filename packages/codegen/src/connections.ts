@@ -61,6 +61,20 @@ export function dependencies(system: NormalizedSystem, node: NormalizedNode): De
   return [...deps.values()].sort((a, b) => a.target.id.localeCompare(b.target.id));
 }
 
+/**
+ * A block's password as compose reads it: <ID>_PASSWORD from the environment or the project's
+ * .env, else the password set on the diagram. Real deployments override it there, without
+ * editing generated files or committing the value. $ is doubled: compose reads it literally.
+ */
+export function passwordRef(node: NormalizedNode): string {
+  const value = str(node, "password");
+  // A } would end the default early: such a password is used as written.
+  if (value.includes("}")) return value.replace(/\$/g, "$$$$");
+  return `\${${passwordVar(node)}:-${value.replace(/\$/g, "$$$$")}}`;
+}
+
+export const passwordVar = (node: NormalizedNode) => `${envPrefix(node.id)}_PASSWORD`;
+
 function str(node: NormalizedNode, key: string): string {
   const value = node.config[key];
   if (typeof value !== "string") throw new Error(`${node.id}.${key} must be a string`);
@@ -72,27 +86,27 @@ export function clientEnv(dep: Dependency): Record<string, string> {
   switch (dep.protocol) {
     case "sql": {
       if (target.type === "mysql") {
-        return { [`${env}_URL`]: `mysql+aiomysql://${str(target, "user")}:${str(target, "password")}@${target.id}:3306/${str(target, "database")}?charset=utf8mb4` };
+        return { [`${env}_URL`]: `mysql+aiomysql://${str(target, "user")}:${passwordRef(target)}@${target.id}:3306/${str(target, "database")}?charset=utf8mb4` };
       }
       // Through PgBouncer: its address, and the database's name and credentials (it passes them on).
       const db = dep.backend ?? target;
       if (SQL_RELAYS.has(target.type) && !dep.backend) throw new Error(`${target.id} has no PostgreSQL primary behind it: connect it to a PostgreSQL block`);
       const port = target.type === "pgbouncer" ? PGBOUNCER_PORT : 5432;
       return {
-        [`${env}_URL`]: `postgresql+asyncpg://${str(db, "user")}:${str(db, "password")}@${target.id}:${port}/${str(db, "database")}`,
+        [`${env}_URL`]: `postgresql+asyncpg://${str(db, "user")}:${passwordRef(db)}@${target.id}:${port}/${str(db, "database")}`,
       };
     }
     case "redis":
       return { [`${env}_URL`]: `redis://${target.id}:6379/0` };
     case "mongo":
-      return { [`${env}_URL`]: `mongodb://${str(target, "user")}:${str(target, "password")}@${target.id}:27017/?authSource=admin` };
+      return { [`${env}_URL`]: `mongodb://${str(target, "user")}:${passwordRef(target)}@${target.id}:27017/?authSource=admin` };
     case "nats":
       return { [`${env}_URL`]: `nats://${target.id}:4222` };
     case "ws":
       // Only the gateway opens WebSockets to a service: nothing for a Python client to configure.
       return {};
     case "amqp":
-      return { [`${env}_URL`]: `amqp://${str(target, "user")}:${str(target, "password")}@${target.id}:5672/` };
+      return { [`${env}_URL`]: `amqp://${str(target, "user")}:${passwordRef(target)}@${target.id}:5672/` };
     case "kafka":
       return { [`${env}_BOOTSTRAP_SERVERS`]: `${target.id}:9092` };
     case "s3":

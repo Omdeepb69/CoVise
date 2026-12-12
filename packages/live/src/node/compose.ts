@@ -2,6 +2,20 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** KEY=value lines of the project's .env, the file docker compose reads for \${KEY} in the compose file. */
+export function readDotenv(root: string): Map<string, string> {
+  const dotenv = new Map<string, string>();
+  try {
+    for (const line of readFileSync(join(root, ".env"), "utf8").split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (m) dotenv.set(m[1]!, m[2]!.replace(/^(['"])(.*)\1$/, "$2"));
+    }
+  } catch {
+    // no .env: only the environment counts
+  }
+  return dotenv;
+}
+
 /**
  * Secrets the compose file requires (\${KEY:?message}, used for real third-party API keys) that
  * are set neither in the environment nor in the project's .env file.
@@ -13,15 +27,7 @@ export function missingSecrets(root: string, env: NodeJS.ProcessEnv = process.en
   } catch {
     return [];
   }
-  const dotenv = new Map<string, string>();
-  try {
-    for (const line of readFileSync(join(root, ".env"), "utf8").split(/\r?\n/)) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-      if (m) dotenv.set(m[1]!, m[2]!.replace(/^(['"])(.*)\1$/, "$2"));
-    }
-  } catch {
-    // no .env: only the environment counts
-  }
+  const dotenv = readDotenv(root);
   const missing = new Map<string, string>();
   for (const m of compose.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*):\?([^}]*)\}/g)) {
     const name = m[1]!;

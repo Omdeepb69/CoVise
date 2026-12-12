@@ -50,7 +50,7 @@ try {
   log("lint", JSON.stringify(lint).slice(0, 400));
   log("generate", JSON.stringify(await call("generate")).slice(0, 300));
   const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
-  check("api reaches the database through the pooler", compose.includes("postgresql+asyncpg://app:app-dev-password@db:6432/app"), compose.slice(0, 300));
+  check("api reaches the database through the pooler", compose.includes("postgresql+asyncpg://app:${PG_PASSWORD:-app-dev-password}@db:6432/app"), compose.slice(0, 300));
   const run = await runUntilUp(call);
   check("the system runs", run.phase === "running", JSON.stringify(run).slice(0, 1500));
   const created = (await (await fetch("http://localhost:18182/links", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: "https://example.com/hello" }) })).json()) as { code: string };

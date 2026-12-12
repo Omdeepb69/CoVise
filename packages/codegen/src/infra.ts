@@ -1,6 +1,6 @@
 import { OTEL_COLLECTOR, OTLP_GRPC_PORT } from "./telemetry.js";
 import type { NormalizedNode, NormalizedSystem } from "@covise/core";
-import { PGBOUNCER_PORT, S3_PORT, SERVICE_PORT, sqlBackend } from "./connections.js";
+import { PGBOUNCER_PORT, S3_PORT, SERVICE_PORT, passwordRef, sqlBackend } from "./connections.js";
 import { GENERATED_HEADER } from "./naming.js";
 import type { BlockOutput, ComposeService } from "./types.js";
 
@@ -40,7 +40,7 @@ export function postgresBlock(system: NormalizedSystem, node: NormalizedNode): B
     services: {
       [node.id]: {
         image: `postgres:${c<string>(node, "version")}-alpine`,
-        environment: { POSTGRES_USER: user, POSTGRES_PASSWORD: c<string>(node, "password"), POSTGRES_DB: db },
+        environment: { POSTGRES_USER: user, POSTGRES_PASSWORD: passwordRef(node), POSTGRES_DB: db },
         command: [
           "postgres",
           "-c",
@@ -103,9 +103,10 @@ export function rabbitmqBlock(_: NormalizedSystem, node: NormalizedNode): BlockO
         hostname: node.id,
         environment: {
           RABBITMQ_DEFAULT_USER: c<string>(node, "user"),
-          RABBITMQ_DEFAULT_PASS: c<string>(node, "password"),
+          RABBITMQ_DEFAULT_PASS: passwordRef(node),
         },
-        ports: ui ? [`${c<number>(node, "managementHostPort")}:15672`] : undefined,
+        // Your machine only: the admin UI can purge queues and read every message. Not your network.
+        ports: ui ? [`127.0.0.1:${c<number>(node, "managementHostPort")}:15672`] : undefined,
         volumes: [`${node.id}-data:/var/lib/rabbitmq`],
         healthcheck: { test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"], interval: "10s", timeout: "10s", retries: 18, start_period: "20s" },
         restart: "unless-stopped",
@@ -279,6 +280,9 @@ ${
             proxy_cache_valid 200 ${c<number>(node, "cacheTtlSeconds")}s;
             proxy_cache_lock on;
             proxy_cache_use_stale error timeout updating http_500 http_502 http_503;
+            # A response to a logged-in request may be that user's own data: never cache or serve it to others.
+            proxy_no_cache $http_authorization;
+            proxy_cache_bypass $http_authorization;
 `
     : ""
 }${addHeaders.map((h) => `            ${h}`).join("\n")}
@@ -459,7 +463,7 @@ export function pgbouncerBlock(system: NormalizedSystem, node: NormalizedNode): 
 listen_addr = 0.0.0.0
 listen_port = ${PGBOUNCER_PORT}
 auth_type = scram-sha-256
-auth_file = /etc/pgbouncer/userlist.txt
+auth_file = /tmp/userlist.txt
 pool_mode = ${c<string>(node, "poolMode")}
 default_pool_size = ${c<number>(node, "poolSize")}
 max_client_conn = ${c<number>(node, "maxClientConnections")}
@@ -472,17 +476,18 @@ stats_users = ${user}
 log_connections = 0
 log_disconnections = 0
 `;
-  const userlist = `"${user}" "${c<string>(db, "password").replace(/"/g, '""')}"\n`;
+  // The password list is written at start from the environment, so the password is never on disk
+  // in the project and follows the database's own (<ID>_PASSWORD). Quotes double, as PgBouncer wants.
+  // $$ is a literal $ for compose.
+  const start = `printf '"%s" "%s"\\n' "$$PGB_USER" "$$(printf %s "$$PGB_PASSWORD" | sed 's/"/""/g')" > /tmp/userlist.txt && exec /usr/bin/pgbouncer /etc/pgbouncer/pgbouncer.ini`;
   return {
-    files: [
-      { path: `infra/${node.id}/pgbouncer.ini`, content: ini, owner: "generated" },
-      { path: `infra/${node.id}/userlist.txt`, content: userlist, owner: "generated" },
-    ],
+    files: [{ path: `infra/${node.id}/pgbouncer.ini`, content: ini, owner: "generated" }],
     services: {
       [node.id]: {
         image: PGBOUNCER_IMAGE,
-        command: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"],
-        volumes: [`./infra/${node.id}/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro`, `./infra/${node.id}/userlist.txt:/etc/pgbouncer/userlist.txt:ro`],
+        entrypoint: ["sh", "-c", start],
+        environment: { PGB_USER: user, PGB_PASSWORD: passwordRef(db) },
+        volumes: [`./infra/${node.id}/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro`],
         depends_on: { [upstream.id]: { condition: "service_healthy" } },
         healthcheck: { test: ["CMD-SHELL", `pg_isready -h 127.0.0.1 -p ${PGBOUNCER_PORT} || exit 1`], interval: "5s", timeout: "3s", retries: 20 },
         restart: "unless-stopped",
@@ -522,7 +527,7 @@ exec postgres -c hot_standby=on -c hot_standby_feedback=on -c max_connections=${
         image: `postgres:${c<string>(primary, "version")}-alpine`,
         user: "postgres",
         entrypoint: ["sh", "-c", script],
-        environment: { PGDATA: "/var/lib/postgresql/data", PGPASSWORD: c<string>(primary, "password") },
+        environment: { PGDATA: "/var/lib/postgresql/data", PGPASSWORD: passwordRef(primary) },
         volumes: [`${node.id}-data:/var/lib/postgresql/data`],
         depends_on: { [primary.id]: { condition: "service_healthy" } },
         healthcheck: { test: ["CMD-SHELL", `pg_isready -U ${user} -d ${db}`], interval: "5s", timeout: "5s", retries: 30, start_period: "20s" },
@@ -538,7 +543,7 @@ export const MYSQL_IMAGE = "mysql:8.4";
 
 export function mysqlBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
   const user = c<string>(node, "user");
-  const password = c<string>(node, "password");
+  const password = passwordRef(node);
   // Each service keeps its tables in its own database (MySQL's schema), which its migrations create.
   const init = `-- ${GENERATED_HEADER}
 -- Runs once, when the data volume is new. Lets the app user create each service's own database.
@@ -589,7 +594,7 @@ export function mongodbBlock(_: NormalizedSystem, node: NormalizedNode): BlockOu
     services: {
       [node.id]: {
         image: MONGODB_IMAGE,
-        environment: { MONGO_INITDB_ROOT_USERNAME: c<string>(node, "user"), MONGO_INITDB_ROOT_PASSWORD: c<string>(node, "password") },
+        environment: { MONGO_INITDB_ROOT_USERNAME: c<string>(node, "user"), MONGO_INITDB_ROOT_PASSWORD: passwordRef(node) },
         command: ["mongod", "--wiredTigerCacheSizeGB", String(c<number>(node, "cacheSizeGb")), "--quiet"],
         volumes: [`${node.id}-data:/data/db`],
         healthcheck: { test: ["CMD-SHELL", `mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1`], interval: "5s", timeout: "5s", retries: 30, start_period: "20s" },

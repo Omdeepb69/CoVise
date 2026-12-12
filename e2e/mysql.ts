@@ -50,7 +50,7 @@ try {
 
   await call("generate");
   const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
-  check("api connects with the MySQL driver", compose.includes("DB_URL: mysql+aiomysql://app:app-dev-password@db:3306/app?charset=utf8mb4"), "");
+  check("api connects with the MySQL driver", compose.includes("DB_URL: mysql+aiomysql://app:${DB_PASSWORD:-app-dev-password}@db:3306/app?charset=utf8mb4"), "");
   const reqs = readFileSync(join(root, "services/api/gen/requirements.txt"), "utf8");
   check("api installs aiomysql, not asyncpg", reqs.includes("aiomysql") && !reqs.includes("asyncpg"), reqs);
   // A first run builds images and may return while still starting: follow it with status.

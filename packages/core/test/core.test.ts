@@ -241,6 +241,31 @@ layout: {}
     expect(suggestChannel(system, "bus", "nats", "consume")).toBe("orders.created");
   });
 
+  it("checks authentication settings: a JWKS URL for an identity provider, and sagas calling protected services", () => {
+    const lintOf = (nodes: string, edges = "") => {
+      const m = parseSystem(`version: 1
+name: auth
+nodes:
+  gateway: { type: nginx }
+  db: { type: postgres }
+${nodes}
+edges:
+  - { from: gateway, to: api }
+${edges}
+layout: {}
+`);
+      if (!m.ok) throw new Error(m.error);
+      return lint(normalize(m.model, registry)).filter((d) => d.code.startsWith("auth-"));
+    };
+    expect(lintOf("  api: { type: fastapi-service, config: { auth: jwt-jwks } }").map((d) => `${d.severity} ${d.code}`)).toEqual(["error auth-jwks-url"]);
+    expect(lintOf("  api: { type: fastapi-service, config: { auth: jwt-jwks, jwksUrl: 'https://id.example.com/certs' } }")).toEqual([]);
+    expect(lintOf("  api: { type: fastapi-service, config: { auth: jwt-secret } }")).toEqual([]);
+    const saga = "  checkout: { type: saga }\n  api: { type: fastapi-service, config: { auth: jwt-secret } }";
+    const sagaEdges = "  - { from: checkout, to: db }\n  - { from: checkout, to: api }";
+    expect(lintOf(saga, sagaEdges).map((d) => `${d.severity} ${d.code}`)).toEqual(["warning auth-saga-participant"]);
+    expect(lintOf(saga.replace("auth: jwt-secret", "auth: none"), sagaEdges)).toEqual([]);
+  });
+
   it("counts PgBouncer's pool, not its clients, against the database, and reports a pooler without a database", () => {
     const yaml = (extra: string) => `version: 1
 name: pooled

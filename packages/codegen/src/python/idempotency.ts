@@ -1,4 +1,5 @@
 import { doc, type PythonContext } from "./shared.js";
+import { usesAuth } from "./auth.js";
 
 export const IDEMPOTENCY_TABLE = "covise_idempotency";
 
@@ -20,6 +21,7 @@ CREATE INDEX IF NOT EXISTS ${IDEMPOTENCY_TABLE}_created
 }
 
 export function idempotencyPy(ctx: PythonContext): string {
+  const auth = usesAuth(ctx);
   const sessions = `resources.${ctx.sql!.ident}_sessions`;
   return `${doc(`Idempotency keys for ${ctx.node.id}: a retried POST or PATCH does its work once.
 
@@ -57,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from gen.db import SCHEMA
+${auth ? "from gen.auth import user_from_header\n" : ""}from gen.db import SCHEMA
 from gen.logging import get_logger
 from gen.resources import resources
 from gen.telemetry import quiet
@@ -119,7 +121,25 @@ def _fingerprint(scope: Scope, body: bytes) -> str:
     return digest.hexdigest()
 
 
-def _valid(key: str) -> bool:
+${
+    auth
+      ? `async def _per_user(scope: Scope, key: str) -> str:
+    """Keys belong to the user who sent them: reusing someone else's key must never replay their response.
+
+    The token is checked here because this runs before the route. A bad or missing token
+    gets the anonymous scope, and the route itself answers 401.
+    """
+    header = dict(scope.get("headers") or []).get(b"authorization")
+    try:
+        user = await user_from_header(header.decode("latin-1") if header else None)
+    except Exception:
+        user = None
+    return f"{user.id if user else '-'}:{key}"
+
+
+`
+      : ""
+  }def _valid(key: str) -> bool:
     return 0 < len(key) <= MAX_KEY_LENGTH and all(33 <= ord(c) <= 126 for c in key)
 
 
@@ -227,7 +247,7 @@ class IdempotencyMiddleware:
         if body is None:
             await _problem(send, 413, f"Requests with an Idempotency-Key are limited to {MAX_BODY_BYTES} bytes.")
             return
-        fingerprint = _fingerprint(scope, body)
+${auth ? "        key = await _per_user(scope, key)\n" : ""}        fingerprint = _fingerprint(scope, body)
         if await _answer_existing(key, fingerprint, send):
             return
         scope.setdefault("state", {})[STATE] = (key, fingerprint)

@@ -17,7 +17,7 @@ const exec = promisify(execFile);
 const dir = resolve("examples/shortlinks");
 const keep = process.argv.includes("--keep");
 const base = "http://localhost:8080";
-const mgmt = "http://localhost:15673";
+const mgmt = "http://127.0.0.1:15673";
 const auth = `Basic ${Buffer.from("app:app-dev-password").toString("base64")}`;
 
 const compose = async (args: string[], env?: Record<string, string>) =>

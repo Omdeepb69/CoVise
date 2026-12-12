@@ -59,7 +59,7 @@ describe("generate", () => {
   it("wires connections into compose environment and dependencies", async () => {
     const r = generate(await fixture(), registry);
     const compose = r.files.find((f) => f.path === "docker-compose.yml")!.content;
-    expect(compose).toContain("DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app");
+    expect(compose).toContain("DB_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@db:5432/app");
     expect(compose).toContain("EVENTS_BOOTSTRAP_SERVERS: events:9092");
     expect(compose).toMatch(/api-migrate:\n\s+condition: service_completed_successfully/);
     expect(compose).toContain("--topic item-events --partitions 3");
@@ -303,7 +303,7 @@ layout: {}
     const out = generate(m.model, registry);
     expect(out.ok).toBe(true);
     const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
-    expect(compose.services.api.environment.DB_URL).toBe("postgresql+asyncpg://shop:s3cret-pass@db:6432/orders");
+    expect(compose.services.api.environment.DB_URL).toBe("postgresql+asyncpg://shop:${PG_PASSWORD:-s3cret-pass}@db:6432/orders");
     expect(compose.services.api.depends_on.db).toEqual({ condition: "service_healthy" });
     expect(compose.services.db.image).toMatch(/^edoburu\/pgbouncer:v1\.24/);
     expect(compose.services.db.depends_on).toEqual({ pg: { condition: "service_healthy" } });
@@ -313,7 +313,11 @@ layout: {}
     expect(ini).toContain("* = host=pg port=5432");
     expect(ini).toContain("pool_mode = transaction");
     expect(ini).toContain("default_pool_size = 8");
-    expect(out.files.find((f) => f.path === "infra/db/userlist.txt")!.content).toBe('"shop" "s3cret-pass"\n');
+    // The password list is written at start from the database's password variable, never to disk here.
+    expect(out.files.some((f) => f.path === "infra/db/userlist.txt")).toBe(false);
+    expect(compose.services.db.environment).toEqual({ PGB_USER: "shop", PGB_PASSWORD: "${PG_PASSWORD:-s3cret-pass}" });
+    expect(compose.services.db.entrypoint[2]).toContain("> /tmp/userlist.txt && exec /usr/bin/pgbouncer");
+    expect(ini).toContain("auth_file = /tmp/userlist.txt");
   });
 
   it("streams a read replica from its primary, and never migrates it", () => {
@@ -333,7 +337,7 @@ layout: {}
     const out = generate(m.model, registry);
     expect(out.ok).toBe(true);
     const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
-    expect(compose.services.api.environment.REPLICA_URL).toBe("postgresql+asyncpg://shop:s3cret-pass@replica:5432/orders");
+    expect(compose.services.api.environment.REPLICA_URL).toBe("postgresql+asyncpg://shop:${DB_PASSWORD:-s3cret-pass}@replica:5432/orders");
     // Migrations run against the primary only.
     expect(compose.services["api-migrate"].environment.DB_URL).toContain("@db:5432/");
     expect(compose.services.api.depends_on["api-migrate"]).toBeDefined();
@@ -372,7 +376,7 @@ layout: {}
     const out = generate(m.model, registry);
     expect(out.ok).toBe(true);
     const compose = parseYaml(out.files.find((f) => f.path === "docker-compose.yml")!.content);
-    expect(compose.services.api.environment.DB_URL).toBe("mysql+aiomysql://app:app-dev-password@db:3306/app?charset=utf8mb4");
+    expect(compose.services.api.environment.DB_URL).toBe("mysql+aiomysql://app:${DB_PASSWORD:-app-dev-password}@db:3306/app?charset=utf8mb4");
     expect(compose.services.db.image).toBe("mysql:8.4");
     expect(compose.services.db.command).toEqual(expect.arrayContaining(["--max-connections=300", "--innodb-buffer-pool-size=256M"]));
     expect(out.files.find((f) => f.path === "infra/db/init.sql")!.content).toContain("GRANT ALL PRIVILEGES ON *.* TO 'app'@'%'");
@@ -400,7 +404,7 @@ layout: {}
     expect(out.ok).toBe(true);
     const file = (path: string) => out.files.find((f) => f.path === path)!.content;
     const compose = parseYaml(file("docker-compose.yml"));
-    expect(compose.services.api.environment.DOCS_URL).toBe("mongodb://root:s3cret-pass@docs:27017/?authSource=admin");
+    expect(compose.services.api.environment.DOCS_URL).toBe("mongodb://root:${DOCS_PASSWORD:-s3cret-pass}@docs:27017/?authSource=admin");
     expect(compose.services.docs.image).toBe("mongo:8.0");
     expect(file("services/api/gen/deps.py")).toContain("DocsDb = Annotated[AsyncDatabase[dict[str, Any]], Depends(lambda: resources.docs)]");
     const resources = file("services/api/gen/resources.py");
@@ -512,5 +516,93 @@ layout: {}
     const handlers = await readFile(join(dir, "services/worker/app/handlers.py"), "utf8");
     expect(handlers).toContain("async def handle_emails(");
     expect(handlers.match(/async def handle_tasks\(/g)).toHaveLength(1);
+  });
+});
+
+describe("authentication", () => {
+  const model = (api: string, extra = "") => {
+    const parsed = parseSystem(`version: 1
+name: shop
+nodes:
+  gateway: { type: nginx, config: { cacheEnabled: true } }
+  api: { type: fastapi-service, config: { ${api} } }
+  billing: { type: fastapi-service, config: { auth: jwt-secret } }
+  partner: { type: external-api }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: billing }
+  - { from: api, to: partner }
+${extra}
+layout: {}
+`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return generate(parsed.model, registry);
+  };
+  const fileOf = (out: ReturnType<typeof generate>, path: string) => out.files.find((f) => f.path === path)?.content;
+
+  it("generates nothing for auth while it is off, so existing designs do not change", () => {
+    const out = model("auth: none");
+    expect(fileOf(out, "services/api/gen/auth.py")).toBeUndefined();
+    expect(fileOf(out, "services/api/gen/deps.py")).not.toContain("CurrentUser");
+    expect(fileOf(out, "services/api/gen/requirements.txt")).not.toContain("pyjwt");
+  });
+
+  it("checks tokens signed with JWT_SECRET: one secret for the system, set in .env, at least 32 characters", () => {
+    const out = model("auth: jwt-secret, rolesClaim: realm_access.roles, audience: shop, tokenMinutes: 15");
+    const auth = fileOf(out, "services/api/gen/auth.py")!;
+    expect(auth).toContain('ALGORITHMS = ["HS256"]');
+    expect(auth).toContain("def create_token(");
+    expect(auth).toContain('options={"require": ["exp", "sub"], "verify_aud": bool(settings.jwt_audience)}');
+    expect(auth).toContain("if len(settings.jwt_secret) < 32:");
+    expect(fileOf(out, "services/api/gen/deps.py")).toContain("from gen.auth import CurrentUser, OptionalUser, User, require_role");
+    expect(fileOf(out, "services/api/gen/requirements.txt")).toContain("pyjwt>=2.10,<3");
+    const compose = parseYaml(fileOf(out, "docker-compose.yml")!);
+    expect(compose.services.api.environment).toMatchObject({
+      JWT_SECRET: "${JWT_SECRET:-covise-dev-jwt-secret-change-me-before-sharing}",
+      JWT_TOKEN_MINUTES: "15",
+      JWT_AUDIENCE: "shop",
+      JWT_ROLES_CLAIM: "realm_access.roles",
+    });
+    // Both services read the same variable, so a token from one is accepted by the other.
+    expect(compose.services.billing.environment.JWT_SECRET).toBe(compose.services.api.environment.JWT_SECRET);
+    expect(fileOf(out, ".env.example")).toContain("# JWT_SECRET=");
+  });
+
+  it("checks an identity provider's tokens against its public keys, with a fixed list of algorithms", () => {
+    const out = model("auth: jwt-jwks, jwksUrl: 'https://id.example.com/certs', issuer: 'https://id.example.com'");
+    const auth = fileOf(out, "services/api/gen/auth.py")!;
+    expect(auth).toContain('ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "ES256", "ES384"]');
+    expect(auth).toContain("asyncio.to_thread(_jwks.get_signing_key_from_jwt, token)");
+    expect(auth).not.toContain("create_token");
+    expect(fileOf(out, "services/api/gen/requirements.txt")).toContain("pyjwt[crypto]>=2.10,<3");
+    const env = parseYaml(fileOf(out, "docker-compose.yml")!).services.api.environment;
+    expect(env.JWT_JWKS_URL).toBe("https://id.example.com/certs");
+    expect(env.JWT_SECRET).toBeUndefined();
+  });
+
+  it("passes the caller's token to internal services that check tokens, never to a third party", () => {
+    const resources = fileOf(model("auth: jwt-secret"), "services/api/gen/resources.py")!;
+    expect(resources).toMatch(/base_url=settings\.billing_base_url,[\s\S]*?event_hooks=\{"request": \[_propagate_request_id, _forward_authorization\]\}/);
+    expect(resources).not.toMatch(/base_url=settings\.partner_base_url,[\s\S]*?_forward_authorization[\s\S]*?register_peer\(settings\.partner_base_url/);
+    expect(fileOf(model("auth: jwt-secret"), "services/api/gen/middleware.py")).toContain("def current_authorization()");
+  });
+
+  it("keeps idempotency keys per user, and the edge cache away from logged-in requests", () => {
+    const out = model("auth: jwt-secret, idempotencyKeys: true");
+    expect(fileOf(out, "services/api/gen/idempotency.py")).toContain("key = await _per_user(scope, key)");
+    expect(fileOf(out, "infra/gateway/nginx.conf")).toContain("proxy_no_cache $http_authorization;");
+  });
+
+  it("turns the API docs off, and hardens the containers of generated code", () => {
+    const out = model("apiDocs: false");
+    expect(fileOf(out, "services/api/gen/main.py")).toContain("docs_url=None");
+    const compose = parseYaml(fileOf(out, "docker-compose.yml")!);
+    for (const name of ["api", "api-migrate"]) {
+      expect(compose.services[name]).toMatchObject({ read_only: true, tmpfs: ["/tmp"], cap_drop: ["ALL"], security_opt: ["no-new-privileges:true"] });
+    }
+    // Databases and the gateway need their privileges: left alone.
+    expect(compose.services.db.cap_drop).toBeUndefined();
   });
 });

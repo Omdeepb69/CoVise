@@ -1,5 +1,5 @@
 /** What analyzer.py reports. Facts only: drift.ts judges them. */
-export const FACTS_VERSION = 1;
+export const FACTS_VERSION = 2;
 
 export interface Located {
   /** Relative to the service folder: app/routes.py. */
@@ -19,6 +19,10 @@ export interface RouteFact extends Located {
   method: string;
   path: string | null;
   prefix: string;
+  /** Asks who is calling: a CurrentUser-like parameter, or dependencies on the route or its router. */
+  auth?: boolean;
+  /** Marked "# covise: public": open to anyone on purpose. */
+  public?: boolean;
 }
 
 export interface UseFact extends Located {

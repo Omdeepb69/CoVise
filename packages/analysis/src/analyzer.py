@@ -17,7 +17,7 @@ from typing import Any
 import libcst as cst
 from libcst.metadata import MetadataWrapper, PositionProvider, QualifiedNameProvider, ScopeProvider
 
-VERSION = 1
+VERSION = 2
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 ROUTE_METHODS = HTTP_METHODS | {"api_route"}
 
@@ -68,6 +68,10 @@ RAW = {
 }
 URL_KEYWORDS = {"url", "base_url", "dsn", "bootstrap_servers", "endpoint_url", "host"}
 
+# Generated names that make a route check who is calling (gen/auth.py, re-exported by gen/deps.py).
+AUTH_NAMES = {f"gen.{module}.{name}" for module in ("deps", "auth") for name in ("CurrentUser", "OptionalUser", "require_role")}
+PUBLIC_MARKER = "covise: public"
+
 
 def literal(node: cst.BaseExpression | None) -> str | None:
     """A string literal's value. f-string fields become {}; anything else is unknown."""
@@ -112,6 +116,14 @@ def stub_body(func: cst.FunctionDef) -> bool:
     )
 
 
+def marked_public(func: cst.FunctionDef) -> bool:
+    """A "# covise: public" comment on the lines above the route's decorators or its def."""
+    lines = [*func.leading_lines, *func.lines_after_decorators]
+    for decorator in func.decorators:
+        lines += decorator.leading_lines
+    return any(line.comment is not None and PUBLIC_MARKER in line.comment.value for line in lines)
+
+
 class Visitor(cst.CSTVisitor):
     METADATA_DEPENDENCIES = (PositionProvider, QualifiedNameProvider, ScopeProvider)
 
@@ -121,6 +133,10 @@ class Visitor(cst.CSTVisitor):
         self.functions: list[str] = []
         self.params: list[dict[str, str]] = []
         self.routers: dict[str, str] = {}
+        # Routers built with dependencies=[...]: they may check who is calling for every route.
+        self.guarded_routers: set[str] = set()
+        # Module-level names defined from the auth names: AdminUser = Annotated[User, require_role("admin")].
+        self.auth_aliases: set[str] = set()
 
     # Helpers
 
@@ -132,6 +148,18 @@ class Visitor(cst.CSTVisitor):
             return {q.name for q in self.get_metadata(QualifiedNameProvider, node, set())}
         except KeyError:
             return set()
+
+    def mentions_auth(self, node: cst.CSTNode) -> bool:
+        """Whether an expression refers to CurrentUser, OptionalUser, require_role or an alias of one."""
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, cst.Name) and current.value in self.auth_aliases:
+                return True
+            if isinstance(current, (cst.Name, cst.Attribute)) and self.qualified(current) & AUTH_NAMES:
+                return True
+            stack.extend(current.children)
+        return False
 
     def function(self) -> str | None:
         """The top-level function (or method) the code is in: nested helpers count as their parent."""
@@ -167,6 +195,9 @@ class Visitor(cst.CSTVisitor):
         self.params.append(params)
         for decorator in node.decorators:
             self.route(decorator.decorator, node)
+        # A helper dependency that itself takes the user (async def get_admin(user: CurrentUser)) checks the caller.
+        if len(self.functions) == 1 and not node.decorators and self.mentions_auth(node.params):
+            self.auth_aliases.add(node.name.value)
 
     def visit_Expr(self, node: cst.Expr) -> None:
         # router.include_router(...) / app.include_router(...): routes come from elsewhere too.
@@ -181,6 +212,8 @@ class Visitor(cst.CSTVisitor):
     # Routers and routes
 
     def visit_Assign(self, node: cst.Assign) -> None:
+        if not self.functions and self.mentions_auth(node.value):
+            self.auth_aliases |= {t.target.value for t in node.targets if isinstance(t.target, cst.Name)}
         if not isinstance(node.value, cst.Call):
             return
         names = self.qualified(node.value.func)
@@ -190,9 +223,39 @@ class Visitor(cst.CSTVisitor):
         for arg in node.value.args:
             if arg.keyword and arg.keyword.value in {"prefix", "root_path"}:
                 prefix = literal(arg.value) or ""
+        guarded = any(arg.keyword and arg.keyword.value == "dependencies" for arg in node.value.args)
         for target in node.targets:
             if isinstance(target.target, cst.Name):
                 self.routers[target.target.value] = prefix
+                if guarded:
+                    self.guarded_routers.add(target.target.value)
+
+    def visit_AnnAssign(self, node: cst.AnnAssign) -> None:
+        if not self.functions and node.value is not None and self.mentions_auth(node.value):
+            if isinstance(node.target, cst.Name):
+                self.auth_aliases.add(node.target.value)
+
+    def visit_TypeAlias(self, node: cst.TypeAlias) -> None:
+        if self.mentions_auth(node.value):
+            self.auth_aliases.add(node.name.value)
+
+    def checks_caller(self, decorator: cst.Call, owner: str, func: cst.FunctionDef) -> bool:
+        """A route that asks who is calling: a user parameter, or dependencies on it or its router.
+
+        Dependencies on the route or router are trusted without looking inside: the check is
+        conservative, warning only about routes that certainly check nothing.
+        """
+        if owner in self.guarded_routers:
+            return True
+        if any(arg.keyword and arg.keyword.value == "dependencies" for arg in decorator.args):
+            return True
+        params = [*func.params.params, *func.params.kwonly_params, *func.params.posonly_params]
+        return any(
+            (p.annotation is not None and self.mentions_auth(p.annotation.annotation))
+            or (p.default is not None and self.mentions_auth(p.default))
+            for p in params
+        )
+
 
     def route(self, decorator: cst.BaseExpression, func: cst.FunctionDef) -> None:
         if not (isinstance(decorator, cst.Call) and isinstance(decorator.func, cst.Attribute)):
@@ -220,6 +283,8 @@ class Visitor(cst.CSTVisitor):
                     "function": func.name.value,
                     "file": self.file,
                     "line": self.line(decorator),
+                    "auth": self.checks_caller(decorator, owner.value, func),
+                    "public": marked_public(func),
                 }
             )
 

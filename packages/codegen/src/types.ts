@@ -37,6 +37,10 @@ export interface ComposeService {
   labels?: Record<string, string>;
   deploy?: { replicas?: number; resources?: { limits?: { memory?: string } } };
   stop_grace_period?: string;
+  read_only?: boolean;
+  tmpfs?: string[];
+  cap_drop?: string[];
+  security_opt?: string[];
 }
 
 export interface BlockOutput {

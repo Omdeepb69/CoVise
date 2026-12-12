@@ -1,9 +1,10 @@
 {
   "version": 1,
   "files": {
-    "docker-compose.yml": "7a1a14855a88e19e92c784f8e8edde0f5402b522e28a3bd918ba375a9c9e67a1",
+    ".env.example": "a2046659274fb0de97468da2048318b2198fba9411752656812a0d800f7932ad",
+    "docker-compose.yml": "3aecb7c7daa2e496e7b0962b66801a9fab2cbf2bb4f4b14fd31a07e075cfb42d",
     "infra/gateway/nginx.conf": "0150628ae64dd27764ae97b245e768010d02cec40966c4b1a4989aedd1a7b979",
-    "infra/otel-collector/config.yaml": "da6f668d22eba56c589f50f33c713306047e6830d97cba6f80a352c64d6cbfdd",
+    "infra/otel-collector/config.yaml": "8d7528389ff772cd9f65ab38f1dab5553c048114db6bd966a8229cbf3a96ed86",
     "services/api/.dockerignore": "4c22d5b85b91ed5673193ff75f246571f8f629c54e1597609feb0c0a41d395c2",
     "services/api/Dockerfile": "42109601ba83fdaeb3e7209e5b688dcf8eb09a3aa3931efebf66ae2a0311043a",
     "services/api/gen/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
@@ -20,7 +21,7 @@
     "services/api/gen/retry.py": "ef6e7cdf7fdd5d0a224dc7205b9ebfe8b7335f054435fb4f816ed59d5756933f",
     "services/api/gen/settings.py": "0af04b4918cf357b284b907f1ac9bdd9f57f1e139c8340de9f4b744d259d7195",
     "services/api/gen/telemetry.py": "4ee193db6145e2fbbffe9f5a7e65cca6e05fd17c237c459dc75a4aa08d8f8c57",
-    "services/api/migrations/env.py": "0662369ca1691e4b88aad83eb6f73c4f8e4579b7db11de8ad453bb42e9937989",
+    "services/api/migrations/env.py": "1989422efb29951d3dd1a82f78003692ef800ffdb8eb038a9ec007d64d75565e",
     "services/worker/.dockerignore": "4c22d5b85b91ed5673193ff75f246571f8f629c54e1597609feb0c0a41d395c2",
     "services/worker/Dockerfile": "f51740bc68e4c334ef61403d46216b0a64140f2a3d16b57cd1c0d2671ace0b2d",
     "services/worker/gen/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
@@ -35,7 +36,7 @@
     "services/worker/gen/retry.py": "ef6e7cdf7fdd5d0a224dc7205b9ebfe8b7335f054435fb4f816ed59d5756933f",
     "services/worker/gen/settings.py": "2abaa2226102561c1cb3e449b904ce899653893a0718f8b92320616c8b602b6d",
     "services/worker/gen/telemetry.py": "f7f8e76e552f95da187cbbb7470934a8b4d62f1c4a1094cef90ae98e12dca574",
-    "services/worker/migrations/env.py": "4be97b4798cf9e5ee4e583bd96ce22218fe3df79e0d1bef052e549fae5ba872d"
+    "services/worker/migrations/env.py": "77ed79ca181d8aff5bfdecb996f44085dbe7236625d114dbca7f0ba13a7be68c"
   },
   "scaffolded": [
     ".gitignore",

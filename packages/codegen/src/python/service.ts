@@ -5,6 +5,7 @@ import type { GeneratedFile } from "../types.js";
 import { pascal, pyIdent } from "../naming.js";
 import { pyImports } from "./imports.js";
 import { isRealtime, realtimePy, realtimeRoutesPy } from "./realtime.js";
+import { forwardsAuth, usesAuth } from "./auth.js";
 
 export function serviceFiles(ctx: PythonContext): GeneratedFile[] {
   return [
@@ -57,7 +58,11 @@ ${realtime ? "        await hub.stop()\n" : ""}        await resources.stop()
         shutdown_telemetry()
 
 
-app = FastAPI(title="${ctx.node.id}", lifespan=lifespan)${
+app = FastAPI(${
+    ctx.node.config.apiDocs === false
+      ? `\n    title="${ctx.node.id}",\n    lifespan=lifespan,\n    # API docs are off: strangers cannot list the routes.\n    docs_url=None,\n    redoc_url=None,\n    openapi_url=None,\n`
+      : `title="${ctx.node.id}", lifespan=lifespan`
+  })${
     idempotency ? "\n# Inside the request context, so replays still get their own request id and log line.\napp.add_middleware(IdempotencyMiddleware)" : ""
   }
 app.add_middleware(RequestContextMiddleware)
@@ -95,14 +100,17 @@ async def readyz(response: Response) -> dict[str, object]:
 `;
 }
 
-export function middlewarePy(_: PythonContext): string {
+export function middlewarePy(ctx: PythonContext): string {
+  const forward = forwardsAuth(ctx);
   return `${doc(`Request context: a request id on every log line and an access log with latency.
 
 The gateway sets X-Request-ID; it is forwarded to every downstream HTTP call,
-queue message and Kafka record, so one id follows a request through the system.`)}
+queue message and Kafka record, so one id follows a request through the system.${
+    forward ? "\nThe caller's Authorization header is kept too, for services this one calls that check tokens." : ""
+  }`)}
 import time
 import uuid
-from typing import Any
+${forward ? "from contextvars import ContextVar\n" : ""}from typing import Any
 
 import structlog
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -110,7 +118,19 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from gen.logging import get_logger
 
 log = get_logger("access")
-QUIET_PATHS = {"/healthz", "/readyz"}
+QUIET_PATHS = {"/healthz", "/readyz"}${
+    forward
+      ? `
+# Not a log field: a token in the logs is a token anyone with log access can use.
+_authorization: ContextVar[str | None] = ContextVar("authorization", default=None)
+
+
+def current_authorization() -> str | None:
+    """The Authorization header of the request being handled, if it had one."""
+    return _authorization.get()
+`
+      : ""
+  }
 
 
 class RequestContextMiddleware:
@@ -124,7 +144,9 @@ class RequestContextMiddleware:
         headers = dict(scope.get("headers") or [])
         request_id = headers.get(b"x-request-id", b"").decode() or uuid.uuid4().hex
         structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(request_id=request_id)
+        structlog.contextvars.bind_contextvars(request_id=request_id)${
+          forward ? '\n        authorization = _authorization.set(headers.get(b"authorization", b"").decode("latin-1") or None)' : ""
+        }
         started = time.perf_counter()
         status_code = 500
 
@@ -149,7 +171,7 @@ class RequestContextMiddleware:
                     "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                 }
                 (log.warning if status_code >= 500 else log.info)("request", **fields)
-            structlog.contextvars.clear_contextvars()
+            structlog.contextvars.clear_contextvars()${forward ? "\n            _authorization.reset(authorization)" : ""}
 `;
 }
 
@@ -212,16 +234,29 @@ ${dep.pascal}Session = Annotated[AsyncSession, Depends(_${dep.ident}_session)]
         break;
     }
   }
-  if (!body.length) {
+  // Who is calling, from gen/auth.py: re-exported so routes import every dependency from one place.
+  const auth = ctx.kind === "service" && usesAuth(ctx);
+  const authNames = ["CurrentUser", "OptionalUser", "User", "require_role"];
+  if (!body.length && !auth) {
     return `${doc(`FastAPI dependencies for ${ctx.node.id}. Use them as handler parameter types.
 
 There are none yet: connect ${ctx.node.id} to a database, cache, storage or service on the diagram.`)}
 `;
   }
-  return `${doc(`FastAPI dependencies for ${ctx.node.id}. Use them as handler parameter types.`)}
-${pyImports([...imports, "from gen.resources import resources"])}
-${/^(async def|def|class) /.test(body[0] ?? "") ? "\n\n" : "\n"}${body.join("\n\n\n")}
-`;
+  const authLines = auth ? `\n__all__ = [${[...authNames, ...exportedNames(body)].map((n) => `"${n}"`).join(", ")}]\n` : "";
+  const importLines = body.length
+    ? pyImports([...imports, ...(auth ? [`from gen.auth import ${authNames.join(", ")}`] : []), "from gen.resources import resources"])
+    : pyImports([`from gen.auth import ${authNames.join(", ")}`]);
+  return `${doc(`FastAPI dependencies for ${ctx.node.id}. Use them as handler parameter types.${
+    auth ? "\n\nuser: CurrentUser requires a login; see gen/auth.py." : ""
+  }`)}
+${importLines}
+${authLines}${body.length ? `${/^(async def|def|class) /.test(body[0] ?? "") ? "\n\n" : "\n"}${body.join("\n\n\n")}\n` : ""}`;
+}
+
+/** The public names a deps.py body defines: DbSession, CacheRedis... */
+function exportedNames(body: string[]): string[] {
+  return body.flatMap((b) => [...b.matchAll(/^([A-Z]\w*) = Annotated/gm)].map((m) => m[1]!));
 }
 
 function modelsPy(): string {

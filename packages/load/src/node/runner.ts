@@ -9,6 +9,7 @@ import type { StepResult } from "../controller.js";
 import type { Scenario } from "../scenario.js";
 import { k6Script, type StepPlan } from "../script.js";
 import { parseSummary } from "../summary.js";
+import { loadToken, withLogin } from "./login.js";
 
 /** The k6 image the generator runs in. Pinned: summaries are parsed by field name. */
 /** k6 v2.4.0. */
@@ -215,7 +216,8 @@ export class LoadRunner {
     const dir = mkdtempSync(join(tmpdir(), "covise-load-"));
     // k6 runs as its own user in the container: it must be able to write the summary.
     chmodSync(dir, 0o777);
-    writeFileSync(join(dir, "script.js"), k6Script(scenario, o.plan));
+    // Services that check tokens get one, so the test measures the work and not 401s.
+    writeFileSync(join(dir, "script.js"), k6Script(withLogin(scenario, loadToken(this.root)), o.plan));
     // Steps of one run follow each other: a generator running now was started by someone else.
     if (await loadRunning(this.root)) {
       rmSync(dir, { recursive: true, force: true });

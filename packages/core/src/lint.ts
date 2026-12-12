@@ -322,6 +322,35 @@ const outboxNeedsDatabase: Rule = (system) =>
       explain: "The outbox is a table in the publisher's own database, written in the same transaction as its data. Connect a database to it, or use direct delivery.",
     }));
 
+const authMode = (n: NormalizedNode | undefined) => String(n?.config.auth ?? "none");
+
+const authRules: Rule = (system) => {
+  const out: Diagnostic[] = [];
+  for (const n of system.nodes.filter((x) => authMode(x) === "jwt-jwks" && !String(x.config.jwksUrl ?? ""))) {
+    out.push({
+      code: "auth-jwks-url",
+      severity: "error",
+      message: `${n.id} checks tokens from an identity provider but has no JWKS URL to get its keys from.`,
+      target: { kind: "node", id: n.id },
+      explain: "The provider publishes its public keys at a JWKS URL (Keycloak: <realm>/protocol/openid-connect/certs). Set it under Security, or use jwt-secret to issue tokens yourself.",
+    });
+  }
+  // Saga steps and compensations run in the background, long after any user's request: no token to send.
+  for (const e of system.edges.filter((x) => x.protocol === "http")) {
+    const from = system.nodes.find((n) => n.id === e.from);
+    const to = system.nodes.find((n) => n.id === e.to);
+    if (from?.type !== "saga" || authMode(to) === "none") continue;
+    out.push({
+      code: "auth-saga-participant",
+      severity: "warning",
+      message: `${e.to} requires a login, but ${e.from}'s steps run without a user's token, so they will get 401.`,
+      target: { kind: "edge", index: e.index },
+      explain: `Give the routes ${e.from} calls no CurrentUser parameter and keep them unreachable from the gateway, or have the saga send a token of its own. A saga acts for the system, not for one user.`,
+    });
+  }
+  return out;
+};
+
 const webApps: Rule = (system) => {
   const out: Diagnostic[] = [];
   for (const web of system.nodes.filter((n) => n.manifest.category === "frontend")) {
@@ -604,6 +633,7 @@ export const RULES: Rule[] = [
   webApps,
   outboxNeedsDatabase,
   idempotencyNeedsDatabase,
+  authRules,
   externalApis,
   messagingFlow,
   idleWorkers,

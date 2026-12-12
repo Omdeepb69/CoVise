@@ -146,7 +146,9 @@ For each service, Covise generates:
 - request-id propagation and OpenTelemetry tracing;
 - Alembic migrations, run as a one-shot job;
 - RabbitMQ quorum queues with dead-lettering, and Kafka consumer groups with a dead-letter topic;
-- multi-stage Dockerfiles that run as a non-root user.
+- multi-stage Dockerfiles that run as a non-root user, on a read-only filesystem, without Linux capabilities;
+- optional logins: JSON Web Tokens your own `/login` issues, or an identity provider's (Keycloak, Auth0...);
+- `.env.example`, listing every secret the system reads, so real values never go into generated files.
 
 Connections can ask for production patterns, and the generated code implements them:
 - timeouts and retries on HTTP calls, and a circuit breaker;
@@ -161,6 +163,14 @@ The generated Python passes ruff and compiles on Python 3.12.
 | --- | --- |
 | `services/<name>/gen/`, `docker-compose.yml`, `infra/` | Covise. Rewritten on every generate. Hand edits are detected and kept, never silently overwritten. |
 | `services/<name>/app/`, `requirements.txt`, `migrations/versions/` | You. Created once and never overwritten. A new consume connection appends a handler stub. |
+
+### Logins and security
+
+Set **Authentication** on a FastAPI service, and routes that take `user: CurrentUser` require a
+valid token: 401 without one, 403 without a role that `require_role` asks for. A service passes
+its caller's token on to the services it calls. The code check warns about write routes anyone
+can call. See [logins and security](docs/security.md) for the setup, secrets in `.env`, and what
+Covise hardens by default.
 
 ### Run it and watch it live
 
@@ -273,7 +283,7 @@ explanation, whether they come from the canvas, the text or an AI agent.
 | --- | --- | --- | --- |
 | Edge & ingress | Nginx gateway | `nginx` | Routes by path, load-balances replicas, optional per-client rate limit. |
 | Frontend | Next.js web app | `nextjs` | Server-rendered pages calling your services through a typed client. |
-| Compute | FastAPI service | `fastapi-service` | HTTP service; replicas, processes, idempotency keys. |
+| Compute | FastAPI service | `fastapi-service` | HTTP service; replicas, processes, idempotency keys, logins with JWT (your own tokens or an identity provider's), API docs switch. |
 | Compute | WebSocket service | `websocket-service` | Long-lived sockets in rooms behind the gateway (a new `ws` connection). With Redis, `hub.publish` reaches sockets on every replica; open sockets show live. |
 | Compute | Background worker | `worker` | Consumes RabbitMQ queues and Kafka topics. |
 | Compute | Saga orchestrator | `saga` | Multi-step workflows with compensations, retries and leases. |
@@ -357,6 +367,7 @@ npm run e2e:mysql        # a service built through MCP on MySQL: migrations, row
 npm run e2e:mongodb      # a service built through MCP on MongoDB: documents, live queries, quiet health checks
 npm run e2e:websocket    # chat on 2 replicas: a message crosses replicas through Redis, open sockets live
 npm run e2e:nats         # jobs on NATS: shared by 2 workers, backlog while they are down, retry then dead-letter
+npm run e2e:auth         # logins: own tokens and an identity provider's, roles, forwarding, per-user idempotency, .env secrets, hardened containers
 npm run e2e:chaos        # injects every kind of fault into a real stack, measures its effect, checks it reverts
 npm run e2e:challenges   # each challenge's starter fails and a known solution passes, on real stacks
 npm run e2e:mcp          # the MCP server over stdio against a real stack: design, generate, run, metrics, traces, bottleneck, restart

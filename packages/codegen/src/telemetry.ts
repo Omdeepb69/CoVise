@@ -3,6 +3,7 @@ import { stringify } from "yaml";
 import { GENERATED_HEADER } from "./naming.js";
 import type { BlockOutput } from "./types.js";
 import { NATS_EXPORTER_PORT } from "./infra.js";
+import { passwordRef, passwordVar } from "./connections.js";
 
 export const OTEL_COLLECTOR = "otel-collector";
 export const OTEL_COLLECTOR_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0";
@@ -68,7 +69,7 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
         config: {
           endpoint: `${node.id}:5432`,
           username: c<string>(node, "user"),
-          password: c<string>(node, "password"),
+          password: collectorPassword(node),
           databases: [c<string>(node, "database")],
           collection_interval: "5s",
           initial_delay: "5s",
@@ -85,7 +86,7 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
         config: {
           endpoint: `${node.id}:5432`,
           username: c<string>(primary, "user"),
-          password: c<string>(primary, "password"),
+          password: collectorPassword(primary),
           databases: [c<string>(primary, "database")],
           collection_interval: "5s",
           initial_delay: "5s",
@@ -99,7 +100,7 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
         config: {
           endpoint: `${node.id}:3306`,
           username: c<string>(node, "user"),
-          password: c<string>(node, "password"),
+          password: collectorPassword(node),
           collection_interval: "5s",
           initial_delay: "5s",
           tls: { insecure: true },
@@ -111,7 +112,7 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
         config: {
           hosts: [{ endpoint: `${node.id}:27017` }],
           username: c<string>(node, "user"),
-          password: c<string>(node, "password"),
+          password: collectorPassword(node),
           collection_interval: "5s",
           initial_delay: "5s",
           tls: { insecure: true },
@@ -130,6 +131,30 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
  * It forwards everything to the Covise live view. The endpoint and token come
  * from the environment at `docker compose up`, so no secret is written to disk.
  */
+/**
+ * A database password in the collector's config: read from the collector's environment, which
+ * compose fills like the database's own (<ID>_PASSWORD, else the password on the diagram).
+ */
+function collectorPassword(node: NormalizedNode): string {
+  const ref = passwordRef(node);
+  return ref.startsWith("${") ? `\${env:${passwordVar(node)}}` : c<string>(node, "password");
+}
+
+/** The compose environment collectorPassword reads. */
+function collectorPasswordEnv(system: NormalizedSystem): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const node of system.nodes) {
+    const owner =
+      node.type === "postgres-replica"
+        ? system.nodes.find((n) => n.id === system.edges.find((e) => e.from === node.id && e.protocol === "sql")?.to)
+        : node;
+    if (!owner || !["postgres", "mysql", "mongodb"].includes(owner.type)) continue;
+    const ref = passwordRef(owner);
+    if (ref.startsWith("${")) out[passwordVar(owner)] = ref;
+  }
+  return out;
+}
+
 export function collectorBlock(system: NormalizedSystem): BlockOutput {
   const infra = system.nodes.flatMap((n) => {
     const r = infraReceiver(n, system);
@@ -201,6 +226,7 @@ export function collectorBlock(system: NormalizedSystem): BlockOutput {
         environment: {
           COVISE_OTLP_ENDPOINT: `\${COVISE_OTLP_ENDPOINT:-${DEFAULT_LIVE_ENDPOINT}}`,
           COVISE_OTLP_TOKEN: "${COVISE_OTLP_TOKEN:-}",
+          ...collectorPasswordEnv(system),
         },
         extra_hosts: ["host.docker.internal:host-gateway"],
         depends_on: Object.keys(dependsOn).length ? dependsOn : undefined,

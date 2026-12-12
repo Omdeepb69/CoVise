@@ -236,3 +236,39 @@ describe("results", () => {
     expect(rateLimitHint(system, "gateway", ["p95 was 900 ms (limit 500 ms)"])).toEqual(["p95 was 900 ms (limit 500 ms)"]);
   });
 });
+
+describe("load tests against services that check tokens", () => {
+  it("signs a token with the secret compose gives the services, and adds it to requests without one", async () => {
+    const { createHmac } = await import("node:crypto");
+    const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { loadToken, withLogin, LOAD_USER } = await import("../src/index.js");
+    const root = mkdtempSync(join(tmpdir(), "covise-login-"));
+    try {
+      expect(loadToken(root)).toBeUndefined();
+      writeFileSync(join(root, "docker-compose.yml"), 'services:\n  api:\n    environment:\n      JWT_SECRET: ${JWT_SECRET:-dev-secret-of-at-least-32-characters}\n      JWT_ISSUER: ""\n      JWT_AUDIENCE: shop\n');
+      const verify = (token: string, secret: string) => {
+        const [h, p, s] = token.split(".");
+        expect(createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url")).toBe(s);
+        return JSON.parse(Buffer.from(p!, "base64url").toString()) as Record<string, unknown>;
+      };
+      const claims = verify(loadToken(root, {})!, "dev-secret-of-at-least-32-characters");
+      expect(claims).toMatchObject({ sub: LOAD_USER, aud: "shop" });
+      expect(claims.iss).toBeUndefined();
+      writeFileSync(join(root, ".env"), "JWT_SECRET=from-dot-env-and-also-long-enough-here\n");
+      verify(loadToken(root, {})!, "from-dot-env-and-also-long-enough-here");
+      verify(loadToken(root, { JWT_SECRET: "from-the-environment-wins-over-dotenv" })!, "from-the-environment-wins-over-dotenv");
+      const scenario = withLogin(
+        { target: "gateway", baseUrl: "http://x", source: "derived", skipped: [], requests: [
+          { name: "a", method: "GET", path: "/a", weight: 1 },
+          { name: "b", method: "GET", path: "/b", weight: 1, headers: { authorization: "Bearer mine" } },
+        ] },
+        "tok",
+      );
+      expect(scenario.requests.map((r) => r.headers)).toEqual([{ Authorization: "Bearer tok" }, { authorization: "Bearer mine" }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

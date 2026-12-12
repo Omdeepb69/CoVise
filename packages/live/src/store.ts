@@ -83,6 +83,8 @@ const nodeKey = (node: string) => `n:${node}`;
 const ROUTED = new Set(["fastapi-service", "websocket-service", "saga", "read-model"]);
 /** Per HTTP route: r:<node>\u0000<METHOD /route/{param}>. */
 const routeKey = (node: string, route: string) => `r:${node}\u0000${route}`;
+/** Requests a node turned away for want of a login or a role: 401 and 403. */
+const deniedKey = (node: string) => `d:${node}`;
 const KEPT_METRICS = new Set([
   "rabbitmq_detailed_queue_messages_ready",
   "rabbitmq_detailed_queue_messages_unacked",
@@ -281,6 +283,8 @@ export class LiveStore {
         this.add(nodeKey(span.node), span.end, span.end - span.start, span.error);
       }
       if (span.kind === "server") {
+        const status = Number(span.attributes["http.response.status_code"] ?? span.attributes["http.status_code"] ?? 0);
+        if (status === 401 || status === 403) this.add(deniedKey(span.node), span.end, span.end - span.start, false);
         const method = span.attributes["http.request.method"] ?? span.attributes["http.method"];
         const route = span.attributes["http.route"];
         // Only the Python services' routes are templates from their code; nginx reports "/".
@@ -531,6 +535,18 @@ export class LiveStore {
           hint: "Open connections against max_connections. Every replica's pool counts.",
         });
       }
+    }
+    if (n?.type === "fastapi-service" && String(n.config.auth ?? "none") !== "none") {
+      const denied = this.window(deniedKey(node), at).count;
+      const served = this.window(nodeKey(node), at).count;
+      const share = served ? denied / served : 0;
+      gauges.push({
+        label: "Refused (401/403)",
+        value: denied ? `${(denied / this.windowSec).toFixed(denied / this.windowSec < 10 ? 1 : 0)}/s · ${Math.round(share * 100)}%` : "none",
+        // Some refusals are normal (expired tokens). Many mean a broken login or a client without a token.
+        level: denied >= 5 && share >= 0.5 ? "error" : denied >= 5 && share >= 0.1 ? "warn" : "ok",
+        hint: "Requests turned away for a missing, expired or invalid token (401) or a missing role (403), over the last seconds.",
+      });
     }
     if (n?.type === "websocket-service") {
       const open = this.sumAt(node, "covise.websocket.connections", at);

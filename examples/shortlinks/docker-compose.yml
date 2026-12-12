@@ -13,8 +13,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_TRACES_SAMPLER: parentbased_always_on
       CACHE_URL: redis://cache:6379/0
-      DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app
-      MQ_URL: amqp://app:app-dev-password@mq:5672/
+      DB_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@db:5432/app
+      MQ_URL: amqp://app:${MQ_PASSWORD:-app-dev-password}@mq:5672/
     depends_on:
       cache:
         condition: service_healthy
@@ -44,6 +44,13 @@ services:
       resources:
         limits:
           memory: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
   api-migrate:
     build:
       context: ./services/api
@@ -59,8 +66,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_TRACES_SAMPLER: parentbased_always_on
       CACHE_URL: redis://cache:6379/0
-      DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app
-      MQ_URL: amqp://app:app-dev-password@mq:5672/
+      DB_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@db:5432/app
+      MQ_URL: amqp://app:${MQ_PASSWORD:-app-dev-password}@mq:5672/
     depends_on:
       db:
         condition: service_healthy
@@ -69,6 +76,13 @@ services:
       dev.covise.node: api
       dev.covise.type: fastapi-service
       dev.covise.role: migrate
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
   cache:
     image: redis:7.4-alpine
     command:
@@ -101,7 +115,7 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: app
-      POSTGRES_PASSWORD: app-dev-password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-app-dev-password}
       POSTGRES_DB: app
     command:
       - postgres
@@ -161,9 +175,9 @@ services:
     hostname: mq
     environment:
       RABBITMQ_DEFAULT_USER: app
-      RABBITMQ_DEFAULT_PASS: app-dev-password
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-app-dev-password}
     ports:
-      - 15673:15672
+      - 127.0.0.1:15673:15672
     volumes:
       - mq-data:/var/lib/rabbitmq
     healthcheck:
@@ -193,6 +207,7 @@ services:
     environment:
       COVISE_OTLP_ENDPOINT: ${COVISE_OTLP_ENDPOINT:-http://host.docker.internal:4319}
       COVISE_OTLP_TOKEN: ${COVISE_OTLP_TOKEN:-}
+      DB_PASSWORD: ${DB_PASSWORD:-app-dev-password}
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
@@ -205,7 +220,7 @@ services:
     restart: unless-stopped
     labels:
       dev.covise.role: telemetry
-      dev.covise.config: 04d16cc387c29c
+      dev.covise.config: 10b3d00c13c009
     deploy:
       resources:
         limits:
@@ -220,8 +235,8 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: covise.node=worker,service.namespace=shortlinks
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_TRACES_SAMPLER: parentbased_always_on
-      DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app
-      MQ_URL: amqp://app:app-dev-password@mq:5672/
+      DB_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@db:5432/app
+      MQ_URL: amqp://app:${MQ_PASSWORD:-app-dev-password}@mq:5672/
     depends_on:
       db:
         condition: service_healthy
@@ -249,6 +264,13 @@ services:
       resources:
         limits:
           memory: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
   worker-migrate:
     build:
       context: ./services/worker
@@ -263,8 +285,8 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: covise.node=worker,service.namespace=shortlinks
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_TRACES_SAMPLER: parentbased_always_on
-      DB_URL: postgresql+asyncpg://app:app-dev-password@db:5432/app
-      MQ_URL: amqp://app:app-dev-password@mq:5672/
+      DB_URL: postgresql+asyncpg://app:${DB_PASSWORD:-app-dev-password}@db:5432/app
+      MQ_URL: amqp://app:${MQ_PASSWORD:-app-dev-password}@mq:5672/
     depends_on:
       db:
         condition: service_healthy
@@ -273,6 +295,13 @@ services:
       dev.covise.node: worker
       dev.covise.type: worker
       dev.covise.role: migrate
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 volumes:
   db-data: {}
   mq-data: {}

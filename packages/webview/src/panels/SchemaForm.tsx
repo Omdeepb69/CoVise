@@ -17,9 +17,10 @@ interface ObjectSchema {
   properties?: Record<string, FieldSchema>;
 }
 
-const GROUP_ORDER = ["", "mock", "protection", "performance", "resources", "advanced"];
+const GROUP_ORDER = ["", "mock", "security", "protection", "performance", "resources", "advanced"];
 const GROUP_LABEL: Record<string, string> = {
   mock: "Mock behaviour",
+  security: "Security",
   protection: "Protection",
   performance: "Performance",
   resources: "Resources",

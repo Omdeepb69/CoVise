@@ -52,7 +52,8 @@ def run_offline() -> None:
 
 def _run(connection: Connection) -> None:
     # Quoted the way this database quotes names: "api" in PostgreSQL, `api` in MySQL.
-    connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {connection.dialect.identifier_preparer.quote_schema(SCHEMA)}"))
+    schema = connection.dialect.identifier_preparer.quote_schema(SCHEMA)
+    connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
     connection.commit()
     context.configure(
         connection=connection,

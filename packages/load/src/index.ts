@@ -7,4 +7,5 @@ export * from "./interview.js";
 export * from "./summary.js";
 export * from "./node/runner.js";
 export * from "./node/session.js";
+export * from "./node/login.js";
 export * from "./format.js";

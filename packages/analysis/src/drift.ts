@@ -22,6 +22,7 @@ export interface CodeFinding {
   at?: { file: string; line: number; function?: string };
 }
 
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const CODE_PROTOCOLS = new Set(["http", "sql", "redis", "s3", "mongo"]);
 const ALWAYS_SERVED = [
   { method: "GET", path: "/healthz" },
@@ -108,7 +109,24 @@ export function codeFindings(system: NormalizedSystem, services: PyService[], fa
 
     const used = new Set<number>();
     const unknown = new Set<string>();
+    const authOn = String(system.nodes.find((n) => n.id === service.id)?.config.auth ?? "none") !== "none";
     for (const u of [...f.uses.map((x) => ({ ...x, name: x.name })), ...f.calls.map((c) => ({ ...c, name: c.via }))]) {
+      // The login names exist only while the block checks tokens: they stand for no connection.
+      const auth = /^gen\.deps\.(CurrentUser|OptionalUser|User|require_role)(?:\.|$)/.exec(u.name);
+      if (auth) {
+        if (!authOn && !unknown.has(`${auth[1]}@${u.file}`)) {
+          unknown.add(`${auth[1]}@${u.file}`);
+          out.push({
+            code: "code-unknown-name",
+            severity: "error",
+            message: `${service.id} uses ${auth[1]}, but its Authentication is none: the next generate removes it and this code breaks.`,
+            explain: `Set Authentication on ${service.id} to jwt-secret or jwt-jwks, or stop using ${auth[1]}.`,
+            node: service.id,
+            at: at(u.file, u.line, u.function),
+          });
+        }
+        continue;
+      }
       const symbol = lookup(service.symbols, u.name);
       if (symbol) {
         for (const e of symbol.edges) used.add(e);
@@ -174,6 +192,24 @@ export function codeFindings(system: NormalizedSystem, services: PyService[], fa
           explain: "Remove the connection if it is gone for good, or use the generated client for it. The diagram should say what the code does.",
           node: service.id,
           edge: edgeRef(e),
+        });
+      }
+    }
+
+    // Write routes open to anyone on a service that checks tokens. Not judged when routers are
+    // mounted from elsewhere: include_router(..., dependencies=[...]) may guard them.
+    const node = system.nodes.find((n) => n.id === service.id);
+    if (node && String(node.config.auth ?? "none") !== "none" && !broken.length && !f.includes?.length) {
+      for (const r of f.routes) {
+        if (!WRITE_METHODS.has(r.method) || r.auth !== false || r.public) continue;
+        const path = r.path === null ? "" : ` ${r.prefix}${r.path}`;
+        out.push({
+          code: "code-open-write-route",
+          severity: "warning",
+          message: `${r.method}${path} in ${service.id} changes data but accepts requests without a login.`,
+          explain: `${service.id} checks tokens, but only routes that ask for the user do. Add a user: CurrentUser parameter (from gen.deps), or put "# covise: public" above the route if anyone may call it, like /login.`,
+          node: service.id,
+          at: at(r.file, r.line, r.function),
         });
       }
     }

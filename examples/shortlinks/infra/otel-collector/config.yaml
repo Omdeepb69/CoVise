@@ -10,7 +10,7 @@ receivers:
   postgresql/db:
     endpoint: db:5432
     username: app
-    password: app-dev-password
+    password: ${env:DB_PASSWORD}
     databases:
       - app
     collection_interval: 5s

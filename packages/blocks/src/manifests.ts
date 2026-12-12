@@ -129,6 +129,47 @@ export const fastapiService = {
         description:
           "Honour the Idempotency-Key header on POST and PATCH: a retry with the same key replays the first response instead of doing the work again. The key is saved in the same transaction as your data, so it needs a database connection, and it protects only routes that take the database session and commit: a route that only calls a third party runs again on retry.",
       }),
+    auth: z
+      .enum(["none", "jwt-secret", "jwt-jwks"])
+      .default("none")
+      .meta({
+        title: "Authentication",
+        description:
+          "Who may call this service. none: anyone. jwt-secret: requests carry a JSON Web Token signed with JWT_SECRET, which your own /login route issues with create_token(). jwt-jwks: tokens come from an identity provider (Keycloak, Auth0, Cognito) and are checked against its public keys. Routes opt in with a user: CurrentUser parameter.",
+      }),
+    jwksUrl: z
+      .string()
+      .regex(/^$|^https?:\/\/\S+$/, "Must be an http(s) URL")
+      .default("")
+      .meta({
+        title: "JWKS URL",
+        description: "jwt-jwks only: where the identity provider publishes its public keys, for example https://auth.example.com/realms/shop/protocol/openid-connect/certs.",
+        group: "security",
+      }),
+    issuer: z
+      .string()
+      .default("")
+      .meta({ title: "Issuer", description: "Reject tokens whose iss claim differs. Empty: not checked. Set it with jwt-jwks.", group: "security" }),
+    audience: z
+      .string()
+      .default("")
+      .meta({ title: "Audience", description: "Reject tokens whose aud claim does not include this. Empty: not checked.", group: "security" }),
+    rolesClaim: z
+      .string()
+      .regex(/^[A-Za-z0-9_:-]+(\.[A-Za-z0-9_:-]+)*$/, "A claim name, dotted for nested claims: realm_access.roles")
+      .default("roles")
+      .meta({ title: "Roles claim", description: "Where the token lists the user's roles. Keycloak: realm_access.roles.", group: "security" }),
+    tokenMinutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(43_200)
+      .default(60)
+      .meta({ title: "Token lifetime (min)", description: "jwt-secret only: how long tokens from create_token() stay valid. Shorter limits the damage of a stolen token.", group: "security" }),
+    apiDocs: z
+      .boolean()
+      .default(true)
+      .meta({ title: "API docs", description: "Serve interactive docs at /docs and the schema at /openapi.json. Turn off when strangers can reach the system: they list every route.", group: "security" }),
   }),
   learn: {
     summary:
@@ -139,6 +180,9 @@ export const fastapiService = {
       "Calling another service without a timeout: one slow dependency then holds every worker hostage",
       "Storing sessions or caches in process memory: they vanish on restart and differ between replicas",
       "Blocking calls (requests, time.sleep) inside async handlers stall the whole event loop",
+      "A JWT is signed, not encrypted: anyone holding one can read its claims, so never put secrets in them, and send tokens only over HTTPS outside your laptop",
+      "Long-lived tokens cannot be taken back: keep lifetimes short (minutes to an hour) and let clients log in again",
+      "Turning authentication on protects only routes that ask for user: CurrentUser; Covise warns about write routes that do not",
     ],
     scaling: "Scale out with replicas. Throughput ≈ replicas × processes × (1 / average request time) for CPU-bound work.",
   },

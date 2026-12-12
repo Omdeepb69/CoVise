@@ -360,3 +360,97 @@ async def count_notes(docs: DocsDb) -> int:
     }
   }, 120_000);
 });
+
+describe("Login checks in code", () => {
+  it("warns about write routes without a login on a service that checks tokens, and only those", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "covise-analysis-auth-"));
+    const design = (auth: string) => {
+      const parsed = parseSystem(`version: 1
+name: shop
+nodes:
+  api: { type: fastapi-service, config: { auth: ${auth} } }
+  db: { type: postgres }
+edges:
+  - { from: api, to: db }
+layout: {}
+`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return parsed.model;
+    };
+    try {
+      await writeFiles(dir, generate(design("jwt-secret"), registry).files);
+      const routes = join(dir, "services/api/app/routes.py");
+      writeFileSync(
+        routes,
+        `from typing import Annotated
+
+from fastapi import APIRouter, Depends
+
+from gen.deps import CurrentUser, OptionalUser, User, require_role
+
+router = APIRouter()
+admin = APIRouter(dependencies=[Depends(lambda: None)])
+
+AdminUser = Annotated[User, require_role("admin")]
+
+
+async def owner(user: CurrentUser) -> User:
+    return user
+
+
+@router.post("/open")
+async def open_write() -> None: ...
+
+
+@router.get("/read")
+async def read_only() -> None: ...
+
+
+@router.post("/mine")
+async def mine(user: CurrentUser) -> None: ...
+
+
+@router.delete("/admin")
+async def admin_only(user: AdminUser) -> None: ...
+
+
+@router.put("/owner")
+async def by_owner(user: Annotated[User, Depends(owner)]) -> None: ...
+
+
+@router.patch("/maybe")
+async def maybe(user: OptionalUser) -> None: ...
+
+
+@router.post("/guarded", dependencies=[Depends(owner)])
+async def guarded() -> None: ...
+
+
+@admin.post("/router-guarded")
+async def router_guarded() -> None: ...
+
+
+# Anyone may log in.
+# covise: public
+@router.post("/login")
+async def login() -> None: ...
+`,
+      );
+      const run = async (auth: string) => {
+        const system = normalize(design(auth), registry);
+        return summary((await analyzeProject(dir, system)).findings).filter((s) => s.includes("code-open-write-route") || s.includes("code-unknown-name"));
+      };
+      expect(await run("jwt-secret")).toEqual(["warning code-open-write-route api services/api/app/routes.py:17"]);
+      // The same code with authentication off: open routes are fine, but the login names are gone.
+      // One error per name and file, at its first use: User and require_role, CurrentUser, OptionalUser.
+      expect(await run("none")).toEqual([
+        "error code-unknown-name api services/api/app/routes.py:10",
+        "error code-unknown-name api services/api/app/routes.py:10",
+        "error code-unknown-name api services/api/app/routes.py:13",
+        "error code-unknown-name api services/api/app/routes.py:38",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});

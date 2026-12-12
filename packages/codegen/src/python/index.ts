@@ -30,6 +30,7 @@ import { HEARTBEAT_FILE, workerFiles } from "./worker.js";
 import { sagaFiles } from "./saga.js";
 import { projectionFiles } from "./projection.js";
 import { telemetryPy } from "./telemetry.js";
+import { authEnv, authPy, usesAuth } from "./auth.js";
 import { OTEL_COLLECTOR, OTLP_HTTP_PORT } from "../telemetry.js";
 
 export function pythonContext(system: NormalizedSystem, node: NormalizedNode, kind: PythonKind): PythonContext {
@@ -77,6 +78,7 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
     ...(ctx.sql && outboxChannels(ctx).length ? [file(ctx, "gen/outbox.py", outboxPy(ctx))] : []),
     ...(usesIdempotency(ctx) ? [file(ctx, "gen/idempotency.py", idempotencyPy(ctx))] : []),
     ...(has("http") ? [file(ctx, "gen/circuit.py", circuitPy(ctx))] : []),
+    ...(usesAuth(ctx) ? [file(ctx, "gen/auth.py", authPy(ctx))] : []),
     ...(kind === "service" ? serviceFiles(ctx) : kind === "saga"
           ? sagaFiles(ctx, (id) => hasItems(system, id))
           : kind === "projection"
@@ -93,6 +95,7 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
     OTEL_TRACES_SAMPLER: "parentbased_always_on",
   };
   for (const dep of ctx.deps) Object.assign(environment, clientEnv(dep));
+  Object.assign(environment, authEnv(node));
 
   const dependsOn: NonNullable<ComposeService["depends_on"]> = {};
   for (const dep of ctx.deps) {
@@ -102,6 +105,15 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
   }
 
   const services: Record<string, ComposeService> = {};
+  // The code runs with as little as it needs: a read-only filesystem (writes go to /tmp, in
+  // memory), no Linux capabilities, and no way to gain privileges. Code that gets exploited can
+  // then neither change the service's files nor escalate inside the container.
+  const hardened: Partial<ComposeService> = {
+    read_only: true,
+    tmpfs: ["/tmp"],
+    cap_drop: ["ALL"],
+    security_opt: ["no-new-privileges:true"],
+  };
   const memory = `${Number(node.config.memoryMb ?? 256)}m`;
   const labels = { "dev.covise.node": node.id, "dev.covise.type": node.type };
 
@@ -113,6 +125,7 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
       depends_on: { [ctx.sql.target.id]: { condition: "service_healthy" } },
       restart: "no",
       labels: { ...labels, "dev.covise.role": "migrate" },
+      ...hardened,
     };
     dependsOn[`${node.id}-migrate`] = { condition: "service_completed_successfully" };
   }
@@ -151,6 +164,7 @@ export function pythonBlock(system: NormalizedSystem, node: NormalizedNode, kind
     stop_grace_period: "25s",
     labels,
     deploy: { replicas: Number(node.config.replicas ?? 1), resources: { limits: { memory } } },
+    ...hardened,
   };
 
   return { services, files };
