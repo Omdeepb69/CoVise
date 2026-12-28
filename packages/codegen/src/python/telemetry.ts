@@ -21,7 +21,7 @@ export function otelRequirements(ctx: PythonContext): string[] {
   return [
     ...OTEL_REQUIREMENTS.core,
     ...(servesHttp(ctx) ? [OTEL_REQUIREMENTS.fastapi] : []),
-    ...(has("http") ? [OTEL_REQUIREMENTS.httpx] : []),
+    ...(has("http") || has("vector") ? [OTEL_REQUIREMENTS.httpx] : []),
     ...(has("sql") ? [OTEL_REQUIREMENTS.sqlalchemy] : []),
     ...(has("redis") ? [OTEL_REQUIREMENTS.redis] : []),
     ...(has("mongo") ? [OTEL_REQUIREMENTS.pymongo] : []),
@@ -29,7 +29,8 @@ export function otelRequirements(ctx: PythonContext): string[] {
 }
 
 export function telemetryPy(ctx: PythonContext): string {
-  const has = (p: string) => ctx.deps.some((d) => d.protocol === p);
+  // Qdrant's client speaks HTTP through httpx: traced like any HTTP call, then tagged as Qdrant.
+  const has = (p: string) => ctx.deps.some((d) => d.protocol === p || (p === "http" && d.protocol === "vector"));
   const imports = [
     "import os",
     "from collections.abc import Iterator, Mapping, MutableMapping",
@@ -76,14 +77,15 @@ export function telemetryPy(ctx: PythonContext): string {
 
   const extras: string[] = [];
   if (has("http")) {
-    extras.push(`def register_peer(base_url: str, node: str) -> None:
+    extras.push(`def register_peer(base_url: str, node: str, system: str | None = None) -> None:
     """Name the diagram block behind a base URL, so a call to api.openai.com lands on its edge.
 
     Matched by host and path prefix, longest prefix first, so two APIs behind one host stay apart.
+    system names a database spoken to over HTTP (qdrant), so its calls count as that database's.
     """
     parts = urlsplit(base_url)
     if parts.hostname:
-        _PEERS.append((parts.hostname, parts.path.rstrip("/"), node))
+        _PEERS.append((parts.hostname, parts.path.rstrip("/"), node, system))
         _PEERS.sort(key=lambda peer: len(peer[1]), reverse=True)
 
 
@@ -93,10 +95,12 @@ def _tag_peer(span: Span, request: Any) -> None:
         host, path = url.host, url.path
     else:
         host, path = url[1].decode("ascii", "replace"), url[3].decode("ascii", "replace").split("?")[0]
-    for peer_host, prefix, node in _PEERS:
+    for peer_host, prefix, node, system in _PEERS:
         if host == peer_host and (not prefix or path == prefix or path.startswith(prefix + "/")):
             if span.is_recording():
                 span.set_attribute(PEER, node)
+                if system:
+                    span.set_attribute("db.system.name", system)
             return
 
 
@@ -149,7 +153,7 @@ ${pyImports(imports)}
 
 PEER = "covise.peer"
 _provider: TracerProvider | None = None
-tracer = trace.get_tracer("covise")${realtime ? "\n_meters: MeterProvider | None = None" : ""}${has("http") ? '\n_PEERS: list[tuple[str, str, str]] = []' : ""}
+tracer = trace.get_tracer("covise")${realtime ? "\n_meters: MeterProvider | None = None" : ""}${has("http") ? '\n_PEERS: list[tuple[str, str, str, str | None]] = []' : ""}
 
 
 def configure_telemetry() -> None:

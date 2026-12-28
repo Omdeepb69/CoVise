@@ -65,6 +65,11 @@ RAW = {
     "pymongo.MongoClient": "mongo",
     "pymongo.AsyncMongoClient": "mongo",
     "motor.motor_asyncio.AsyncIOMotorClient": "mongo",
+    "elasticsearch.Elasticsearch": "search",
+    "elasticsearch.AsyncElasticsearch": "search",
+    "cassandra.cluster.Cluster": "cql",
+    "qdrant_client.QdrantClient": "vector",
+    "qdrant_client.AsyncQdrantClient": "vector",
 }
 URL_KEYWORDS = {"url", "base_url", "dsn", "bootstrap_servers", "endpoint_url", "host"}
 

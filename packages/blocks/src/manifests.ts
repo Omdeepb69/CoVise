@@ -108,7 +108,7 @@ export const fastapiService = {
   technology: "Python · FastAPI · Uvicorn",
   description: "Stateless HTTP service. Business logic lives in app/, wiring to every dependency is generated in gen/.",
   serves: ["http"],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "nats"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "search", "cql", "vector", "nats"],
   config: z.object({
     replicas: replicas(2),
     processes: z
@@ -197,7 +197,7 @@ export const websocketService = {
   technology: "Python · FastAPI · WebSockets",
   description: "Holds long-lived WebSocket connections and pushes messages to them. With Redis, a message sent on any replica reaches every socket.",
   serves: ["ws"],
-  calls: ["http", "sql", "redis", "mongo"],
+  calls: ["http", "sql", "redis", "mongo", "search", "cql", "vector"],
   config: z.object({
     replicas: replicas(2),
     memoryMb: memoryMb(256),
@@ -232,7 +232,7 @@ export const worker = {
   technology: "Python · asyncio",
   description: "Consumes queues and topics and runs slow or deferred work outside the request path.",
   serves: [],
-  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "nats"],
+  calls: ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "search", "cql", "vector", "nats"],
   config: z.object({
     replicas: replicas(1),
     memoryMb: memoryMb(256),
@@ -398,6 +398,129 @@ export const mongodb = {
       "A query without an index scans the whole collection: create indexes for the fields you filter and sort on",
     ],
     scaling: "A replica set for availability and read scaling; sharding by a key for write scaling and data larger than one machine.",
+  },
+} satisfies BlockManifest;
+
+export const elasticsearch = {
+  type: "elasticsearch",
+  label: "Elasticsearch",
+  category: "database",
+  icon: "database",
+  defaultId: "search",
+  technology: "Elasticsearch 9.6",
+  description: "Full-text search engine: finds documents by the words in them, ranked by relevance, typos included.",
+  serves: ["search"],
+  calls: [],
+  config: z.object({
+    heapMb: z
+      .number()
+      .int()
+      .min(256)
+      .max(31744)
+      .default(512)
+      .meta({ title: "JVM heap (MB)", description: "Elasticsearch's Java heap. Keep it at most half the memory limit: the rest is the file cache Lucene reads through.", group: "resources" }),
+    memoryMb: memoryMb(1024, 512),
+  }),
+  learn: {
+    summary:
+      "Elasticsearch keeps an inverted index: for every word, the documents that contain it. That makes \"which documents mention mango, roughly\" fast, with relevance ranking, typo tolerance, highlighting and facets. It is a search index, not a source of truth: keep the real record elsewhere and copy it in. Each service names its own indices, by convention starting with its id.",
+    useWhen: [
+      "Search boxes: full text, relevance, typos, prefixes, synonyms",
+      "Filtering and counting over many fields at once (facets)",
+      "Log and event exploration over recent data",
+    ],
+    avoidWhen: [
+      "The only copy of your data: an index is rebuilt from the source, not backed up as one",
+      "Transactions, or reads that must see a write immediately: a write is searchable after the next refresh (1s by default)",
+      "Exact lookups by id: a database or cache does that for less",
+    ],
+    pitfalls: [
+      "Dual writes: saving to the database and to the index in one request leaves them out of step when either fails. Feed the index from events (an outbox) so it can catch up",
+      "Mappings are fixed once set: change a field's type and you reindex into a new index, then switch an alias",
+      "Deep pagination (from: 100000) is slow: use search_after",
+      "Security and the disk watermarks are off here for a laptop. A real cluster needs both, and refuses writes when its disk is 95% full",
+    ],
+    scaling:
+      "Indices are split into shards spread over nodes; replicas of each shard add read capacity and survive a lost node. One node here, so replicas have nowhere to go and the cluster reports yellow: that is expected.",
+  },
+} satisfies BlockManifest;
+
+export const cassandra = {
+  type: "cassandra",
+  label: "Cassandra",
+  category: "database",
+  icon: "database",
+  defaultId: "events",
+  technology: "Apache Cassandra 5.0",
+  description: "Wide-column database built for heavy writes: rows are spread over nodes by partition key and kept sorted within each partition.",
+  serves: ["cql"],
+  calls: [],
+  config: z.object({
+    heapMb: z
+      .number()
+      .int()
+      .min(256)
+      .max(16384)
+      .default(512)
+      .meta({ title: "JVM heap (MB)", description: "Cassandra's Java heap (MAX_HEAP_SIZE). Its default takes a quarter of the machine's memory; capped here for a laptop.", group: "resources" }),
+    memoryMb: memoryMb(1536, 768),
+  }),
+  learn: {
+    summary:
+      "Cassandra writes by appending to a log and a memory table, so writes stay fast at any volume. Each row lives in one partition, chosen by hashing the partition key, and rows in a partition are sorted by the clustering key. You design a table for each query: the question decides the key. Each service gets its own keyspace here.",
+    useWhen: [
+      "A firehose of small writes: events, measurements, positions, strokes, messages",
+      "Reads that fetch one partition in order: a user's timeline, a sensor's last hour",
+      "Many nodes, no single primary: any node takes writes, so one lost node does not stop them",
+    ],
+    avoidWhen: [
+      "Ad hoc queries, joins or filtering on columns outside the key: each new question needs a new table",
+      "Read-modify-write and uniqueness checks: lightweight transactions exist, but cost several round trips",
+      "Small data: a single PostgreSQL does more for less",
+    ],
+    pitfalls: [
+      "A hot partition: one key that takes most writes (today's date, one celebrity) puts them all on the same nodes",
+      "Unbounded partitions: bucket by time (sensor, day) so a partition stays under about 100 MB",
+      "Deletes write tombstones, and reading through many of them is slow: prefer TTLs and time buckets",
+      "Consistency is chosen per query: with replication 3, writing and reading at QUORUM sees the latest write; ONE may not",
+    ],
+    scaling:
+      "Add nodes and data moves to them by token range. Replication factor (3 in production) sets how many nodes hold each row, and the consistency level how many must answer. One node here, replication 1.",
+  },
+} satisfies BlockManifest;
+
+export const qdrant = {
+  type: "qdrant",
+  label: "Qdrant",
+  category: "database",
+  icon: "database",
+  defaultId: "vectors",
+  technology: "Qdrant 1.21",
+  description: "Vector database: finds the stored points nearest to a query vector, for search by meaning and similarity.",
+  serves: ["vector"],
+  calls: [],
+  config: z.object({
+    memoryMb: memoryMb(512, 128),
+  }),
+  learn: {
+    summary:
+      "Qdrant stores points: a vector (a list of numbers from an embedding model) with a JSON payload. A query vector returns the nearest points by cosine, dot or euclidean distance, through an HNSW graph that skips most of the comparisons, optionally filtered by payload. The vectors come from your code: a model turns text, images or drawings into them. Each service names its own collections, by convention starting with its id.",
+    useWhen: [
+      "Search by meaning: similar texts, images, drawings, songs",
+      "Retrieval for an LLM (RAG): the passages closest to a question",
+      "Recommendations and deduplication: what is near this item",
+    ],
+    avoidWhen: [
+      "Exact matches and keyword search: a database or a search engine is cheaper and exact",
+      "A few thousand vectors: a brute-force scan in PostgreSQL (pgvector) or in memory is enough",
+    ],
+    pitfalls: [
+      "Vectors from different models, or model versions, are not comparable: re-embed everything when the model changes",
+      "Nearest-neighbour search is approximate: HNSW trades a little recall for speed, tuned by ef and m",
+      "The vector size and distance are fixed when a collection is created",
+      "No API key here: like Redis, it is reachable only inside the stack. Set one before exposing it",
+    ],
+    scaling: "Collections are split into shards across nodes, with replicas. Memory is the usual limit: vectors and the HNSW graph sit in RAM unless stored on disk (on_disk).",
   },
 } satisfies BlockManifest;
 
@@ -928,4 +1051,4 @@ export const readModel = {
   },
 } satisfies BlockManifest;
 
-export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, websocketService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, postgresReplica, pgbouncer, redis, rabbitmq, nats, kafka, objectStorage, externalApi];
+export const MANIFESTS: BlockManifest[] = [nginx, nextjsApp, fastapiService, websocketService, sagaOrchestrator, readModel, worker, postgres, mysql, mongodb, elasticsearch, cassandra, qdrant, postgresReplica, pgbouncer, redis, rabbitmq, nats, kafka, objectStorage, externalApi];

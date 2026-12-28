@@ -122,7 +122,9 @@ export function parseTraces(body: unknown): Span[] {
         if (!traceId || !spanId) continue;
         const a = attrs(s.attributes);
         const status = Number(a["http.response.status_code"] ?? a["http.status_code"] ?? 0);
-        const kind = KINDS[s.kind ?? 1] ?? "internal";
+        const declared = KINDS[s.kind ?? 1] ?? "internal";
+        // The Elasticsearch client marks its own request spans internal: each is a call to the cluster.
+        const kind = declared === "internal" && (a["db.system.name"] ?? a["db.system"]) === "elasticsearch" ? "client" : declared;
         out.push({
           traceId,
           spanId,

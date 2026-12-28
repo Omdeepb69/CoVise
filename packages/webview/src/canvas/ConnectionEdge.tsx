@@ -33,6 +33,12 @@ export function edgeCaption(edge: NormalizedEdge, fromIsGateway: boolean): { tit
       return { title: "MongoDB", detail: `pool ${edge.config.poolSize}` };
     case "ws":
       return { title: edge.config.path, detail: "WebSocket" };
+    case "search":
+      return { title: "Search" };
+    case "cql":
+      return { title: "CQL", detail: edge.config.consistency };
+    case "vector":
+      return { title: "Vector" };
   }
 }
 

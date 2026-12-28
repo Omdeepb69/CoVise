@@ -74,6 +74,75 @@ describe("live store", () => {
     expect(snap.nodes.worker!.inbound!.count).toBe(2);
   });
 
+  it("puts Elasticsearch, Cassandra and Qdrant calls on their connections, and reads their gauges", () => {
+    const parsedStores = parseSystem(`version: 1
+name: drawings
+nodes:
+  api: { type: fastapi-service }
+  search: { type: elasticsearch }
+  strokes: { type: cassandra }
+  vectors: { type: qdrant, config: { memoryMb: 512 } }
+edges:
+  - { from: api, to: search }
+  - { from: api, to: strokes }
+  - { from: api, to: vectors }
+layout: {}
+`);
+    if (!parsedStores.ok) throw new Error(parsedStores.error);
+    const stores = normalize(parsedStores.model, registry);
+    const now = 1_800_000_000_000;
+    const ns = (ms: number) => String(BigInt(ms) * 1_000_000n);
+    const str = (key: string, value: string) => ({ key, value: { stringValue: value } });
+    // Attributes as each library really sends them: the Elasticsearch client's own internal span,
+    // the generated Cassandra wrapper's client span, and httpx's span for Qdrant, tagged by gen/telemetry.
+    const spans = parseTraces({
+      resourceSpans: [
+        {
+          resource: { attributes: [str("covise.node", "api")] },
+          scopeSpans: [
+            {
+              spans: [
+                { traceId: "1".padStart(32, "0"), spanId: "1".padStart(16, "0"), name: "search", kind: 1, startTimeUnixNano: ns(now - 900), endTimeUnixNano: ns(now - 880),
+                  attributes: [str("db.system.name", "elasticsearch"), str("db.operation.name", "search"), str("server.address", "search"), str("http.request.method", "POST")] },
+                { traceId: "2".padStart(32, "0"), spanId: "2".padStart(16, "0"), name: "SELECT", kind: 3, startTimeUnixNano: ns(now - 800), endTimeUnixNano: ns(now - 795),
+                  attributes: [str("db.system.name", "cassandra"), str("db.namespace", "api"), str("covise.peer", "strokes")] },
+                { traceId: "3".padStart(32, "0"), spanId: "3".padStart(16, "0"), name: "POST", kind: 3, startTimeUnixNano: ns(now - 700), endTimeUnixNano: ns(now - 690),
+                  attributes: [str("http.method", "POST"), str("http.url", "http://vectors:6333/collections/api-drawings/points/query"), str("covise.peer", "vectors"), str("db.system.name", "qdrant")] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(spans[0]!.kind).toBe("client");
+    const store = new LiveStore({ windowSec: 600, retentionSec: 900 }, now - 60_000);
+    store.setSystem(stores);
+    store.running = true;
+    store.ingestSpans(spans, now);
+    const at = now - 400;
+    store.ingestMetrics([
+      { node: "search", name: "elasticsearch.cluster.health", attributes: { status: "green" }, value: 0, at },
+      { node: "search", name: "elasticsearch.cluster.health", attributes: { status: "yellow" }, value: 1, at },
+      { node: "search", name: "jvm.memory.heap.used", attributes: {}, value: 200 * 1024 * 1024, at },
+      { node: "search", name: "jvm.memory.heap.max", attributes: {}, value: 512 * 1024 * 1024, at },
+      { node: "vectors", name: "collection_points", attributes: { id: "api-drawings" }, value: 1200, at },
+      { node: "vectors", name: "collection_points", attributes: { id: "api-other" }, value: 34, at },
+      { node: "vectors", name: "memory_resident_bytes", attributes: {}, value: 100 * 1024 * 1024, at },
+    ]);
+    const snap = store.snapshot(now);
+    const count = (to: string) => snap.edges[edgeKey(stores.edges.find((e) => e.to === to)!.index)]!.count;
+    expect([count("search"), count("strokes"), count("vectors")]).toEqual([1, 1, 1]);
+    expect(snap.undeclared).toEqual([]);
+    expect(snap.nodes.search!.gauges).toEqual([
+      expect.objectContaining({ label: "Cluster health", value: "yellow", level: "ok" }),
+      expect.objectContaining({ label: "Heap", value: "200 / 512 MB", level: "ok" }),
+    ]);
+    expect(snap.nodes.vectors!.gauges).toEqual([
+      expect.objectContaining({ label: "Points", value: "1,234", hint: "Vectors stored, in 2 collections." }),
+      expect.objectContaining({ label: "Memory", value: "100 / 512 MB", level: "ok" }),
+    ]);
+  });
+
   it("puts WebSocket connects and messages on the gateway's ws connection, and sums open sockets across processes", () => {
     const chat = parseSystem(`version: 1
 name: chat

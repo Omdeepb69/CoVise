@@ -102,6 +102,12 @@ export function clientEnv(dep: Dependency): Record<string, string> {
       return { [`${env}_URL`]: `mongodb://${str(target, "user")}:${passwordRef(target)}@${target.id}:27017/?authSource=admin` };
     case "nats":
       return { [`${env}_URL`]: `nats://${target.id}:4222` };
+    case "search":
+      return { [`${env}_URL`]: `http://${target.id}:9200` };
+    case "vector":
+      return { [`${env}_URL`]: `http://${target.id}:6333` };
+    case "cql":
+      return { [`${env}_HOSTS`]: target.id };
     case "ws":
       // Only the gateway opens WebSockets to a service: nothing for a Python client to configure.
       return {};
@@ -139,7 +145,11 @@ export function settingsFields(dep: Dependency): string[] {
     case "amqp":
     case "mongo":
     case "nats":
+    case "search":
+    case "vector":
       return [`${p}_url: str`];
+    case "cql":
+      return [`${p}_hosts: str`];
     case "kafka":
       return [`${p}_bootstrap_servers: str`];
     case "s3":

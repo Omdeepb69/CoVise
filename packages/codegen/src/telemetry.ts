@@ -120,6 +120,28 @@ function infraReceiver(node: NormalizedNode, system: NormalizedSystem): InfraRec
       };
     case "redis":
       return { name: `redis/${node.id}`, config: { endpoint: `${node.id}:6379`, collection_interval: "2s" } };
+    case "elasticsearch":
+      return {
+        name: `elasticsearch/${node.id}`,
+        config: { endpoint: `http://${node.id}:9200`, nodes: ["_local"], indices: [], collection_interval: "5s", initial_delay: "5s" },
+      };
+    case "qdrant":
+      // Qdrant serves Prometheus metrics on its REST port.
+      return {
+        name: `prometheus/${node.id}`,
+        config: {
+          config: {
+            scrape_configs: [
+              {
+                job_name: node.id,
+                scrape_interval: "5s",
+                static_configs: [{ targets: [`${node.id}:6333`] }],
+                metric_relabel_configs: [{ source_labels: ["__name__"], regex: "collection_points|memory_resident_bytes", action: "keep" }],
+              },
+            ],
+          },
+        },
+      };
     default:
       return undefined;
   }

@@ -215,6 +215,21 @@ ${dep.pascal}Session = Annotated[AsyncSession, Depends(_${dep.ident}_session)]
         body.push(`${dep.pascal}Db = Annotated[AsyncDatabase[dict[str, Any]], Depends(lambda: resources.${dep.ident})]
 """This service's own database on ${dep.target.id}: db["collection"].insert_one(...), find_one(...), and so on."""`);
         break;
+      case "search":
+        imports.add("from elasticsearch import AsyncElasticsearch");
+        body.push(`${dep.pascal}Elastic = Annotated[AsyncElasticsearch, Depends(lambda: resources.${dep.ident})]
+"""Elasticsearch on ${dep.target.id}. Name indices after this service ("${ctx.node.id}-..."): the cluster is shared."""`);
+        break;
+      case "cql":
+        imports.add("from gen.cql import CqlSession");
+        body.push(`${dep.pascal}Cql = Annotated[CqlSession, Depends(lambda: resources.${dep.ident})]
+"""This service's own keyspace on ${dep.target.id}: await cql.execute("SELECT ... WHERE id = %s", [id])."""`);
+        break;
+      case "vector":
+        imports.add("from qdrant_client import AsyncQdrantClient");
+        body.push(`${dep.pascal}Qdrant = Annotated[AsyncQdrantClient, Depends(lambda: resources.${dep.ident})]
+"""Qdrant on ${dep.target.id}. Name collections after this service ("${ctx.node.id}-..."): the server is shared."""`);
+        break;
       case "http":
         imports.add("import httpx");
         body.push(`${dep.pascal}Client = Annotated[httpx.AsyncClient, Depends(lambda: resources.${dep.ident})]

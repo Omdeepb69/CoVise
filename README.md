@@ -291,6 +291,9 @@ explanation, whether they come from the canvas, the text or an AI agent.
 | Databases | PostgreSQL | `postgres` | Each service gets its own schema and migrations. |
 | Databases | MySQL | `mysql` | MySQL 8.4 with the aiomysql driver; each service gets its own database and migrations. Idempotency keys, the outbox, sagas and read models need PostgreSQL, and the design review says so. |
 | Databases | MongoDB | `mongodb` | Document database (MongoDB 8.0, PyMongo's async client). Each service gets its own database and a typed dependency (`DocsDb`); queries are traced onto the diagram. |
+| Databases | Elasticsearch | `elasticsearch` | Full-text search engine (Elasticsearch 9.6, one node). Services get the async client as a typed dependency (`SearchElastic`) and name their own indices; requests are traced onto the diagram, and cluster health and heap show live. |
+| Databases | Cassandra | `cassandra` | Wide-column database for heavy writes (Cassandra 5.0, one node). Each service gets its own keyspace and an `EventsCql` dependency that awaits queries from asyncio, with the consistency level set on the connection. |
+| Databases | Qdrant | `qdrant` | Vector database (Qdrant 1.21) for nearest-neighbour search. Services get the async client (`VectorsQdrant`) and name their own collections; calls are traced, and stored points and memory show live. |
 | Databases | PostgreSQL read replica | `postgres-replica` | A hot standby streaming from its primary. Services read from it through their own session (`ReplicaSession`); writes and migrations stay on the primary. An optional replication delay makes stale reads visible. |
 | Databases | PgBouncer | `pgbouncer` | Connection pooler in front of PostgreSQL (transaction or session mode): many client connections share a few database connections. Put it between the services and the database. |
 | Cache | Redis | `redis` | Cache-aside clients. |
@@ -367,6 +370,7 @@ npm run e2e:mysql        # a service built through MCP on MySQL: migrations, row
 npm run e2e:mongodb      # a service built through MCP on MongoDB: documents, live queries, quiet health checks
 npm run e2e:websocket    # chat on 2 replicas: a message crosses replicas through Redis, open sockets live
 npm run e2e:nats         # jobs on NATS: shared by 2 workers, backlog while they are down, retry then dead-letter
+npm run e2e:datastores   # one service on Elasticsearch, Cassandra and Qdrant: fuzzy search, ordered rows, nearest vector, live calls and gauges
 npm run e2e:auth         # logins: own tokens and an identity provider's, roles, forwarding, per-user idempotency, .env secrets, hardened containers
 npm run e2e:chaos        # injects every kind of fault into a real stack, measures its effect, checks it reverts
 npm run e2e:challenges   # each challenge's starter fails and a known solution passes, on real stacks

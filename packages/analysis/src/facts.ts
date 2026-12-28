@@ -39,7 +39,7 @@ export interface CallFact extends Located {
 
 export interface RawFact extends Located {
   kind: string;
-  protocol: "http" | "sql" | "redis" | "s3" | "amqp" | "kafka" | "mongo" | "nats";
+  protocol: "http" | "sql" | "redis" | "s3" | "amqp" | "kafka" | "mongo" | "nats" | "search" | "cql" | "vector";
   url: string | null;
 }
 

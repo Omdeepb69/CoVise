@@ -606,6 +606,100 @@ export function mongodbBlock(_: NormalizedSystem, node: NormalizedNode): BlockOu
   };
 }
 
+export const ELASTICSEARCH_IMAGE = "elasticsearch:9.6.0";
+
+/**
+ * One Elasticsearch node, security off like Redis: it is reachable only inside the stack. The
+ * disk watermarks are off too, or a laptop with a nearly full disk would refuse to place any
+ * shard, and every write would wait and then fail.
+ */
+export function elasticsearchBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const heap = c<number>(node, "heapMb");
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: ELASTICSEARCH_IMAGE,
+        environment: {
+          "discovery.type": "single-node",
+          "cluster.name": node.id,
+          "xpack.security.enabled": "false",
+          "xpack.ml.enabled": "false",
+          "cluster.routing.allocation.disk.threshold_enabled": "false",
+          ES_JAVA_OPTS: `-Xms${heap}m -Xmx${heap}m`,
+        },
+        volumes: [`${node.id}-data:/usr/share/elasticsearch/data`],
+        healthcheck: {
+          test: ["CMD-SHELL", "curl -fs 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s' > /dev/null"],
+          interval: "5s",
+          timeout: "5s",
+          retries: 40,
+          start_period: "60s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export const CASSANDRA_IMAGE = "cassandra:5.0";
+
+/** One Cassandra node. Each service's keyspace is created by the service at startup. */
+export function cassandraBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  const heap = c<number>(node, "heapMb");
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: CASSANDRA_IMAGE,
+        environment: { CASSANDRA_CLUSTER_NAME: node.id, MAX_HEAP_SIZE: `${heap}M`, HEAP_NEWSIZE: `${Math.max(64, Math.round(heap / 4))}M` },
+        volumes: [`${node.id}-data:/var/lib/cassandra`],
+        healthcheck: {
+          test: ["CMD-SHELL", "cqlsh -e 'SELECT release_version FROM system.local' > /dev/null 2>&1"],
+          interval: "10s",
+          timeout: "10s",
+          retries: 30,
+          start_period: "90s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
+export const QDRANT_IMAGE = "qdrant/qdrant:v1.21";
+
+/** Qdrant, without an API key like Redis. Its image has no curl, so bash asks /readyz itself. */
+export function qdrantBlock(_: NormalizedSystem, node: NormalizedNode): BlockOutput {
+  return {
+    volumes: [`${node.id}-data`],
+    files: [],
+    services: {
+      [node.id]: {
+        image: QDRANT_IMAGE,
+        environment: { QDRANT__TELEMETRY_DISABLED: "true", QDRANT__LOG_LEVEL: "WARN" },
+        volumes: [`${node.id}-data:/qdrant/storage`],
+        healthcheck: {
+          test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"],
+          interval: "5s",
+          timeout: "3s",
+          retries: 30,
+          start_period: "5s",
+        },
+        restart: "unless-stopped",
+        labels: labels(node),
+        deploy: limit(node),
+      },
+    },
+  };
+}
+
 export const NATS_IMAGE = "nats:2.11-alpine";
 export const NATS_EXPORTER_IMAGE = "natsio/prometheus-nats-exporter:0.17.3";
 export const NATS_EXPORTER_PORT = 7777;

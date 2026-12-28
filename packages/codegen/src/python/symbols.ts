@@ -55,6 +55,18 @@ export function pythonSymbols(system: NormalizedSystem): PyService[] {
           resource(`${dep.ident}_sessions`);
           resource(`${dep.ident}_engine`);
           break;
+        case "search":
+          if (deps) add(`gen.deps.${dep.pascal}Elastic`, { ...base, kind: "dependency" });
+          resource(dep.ident);
+          break;
+        case "cql":
+          if (deps) add(`gen.deps.${dep.pascal}Cql`, { ...base, kind: "dependency" });
+          resource(dep.ident);
+          break;
+        case "vector":
+          if (deps) add(`gen.deps.${dep.pascal}Qdrant`, { ...base, kind: "dependency" });
+          resource(dep.ident);
+          break;
         case "mongo":
           if (deps) add(`gen.deps.${dep.pascal}Db`, { ...base, kind: "dependency" });
           resource(dep.ident);

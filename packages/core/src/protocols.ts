@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "ws", "nats"] as const;
+export const PROTOCOLS = ["http", "sql", "redis", "amqp", "kafka", "s3", "mongo", "ws", "nats", "search", "cql", "vector"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
 export interface ProtocolInfo {
@@ -58,6 +58,24 @@ export const PROTOCOL_INFO: Record<Protocol, ProtocolInfo> = {
     style: "data",
     glyph: "square",
     description: "Document queries over a pooled connection. Each document is one JSON-like record; no joins, no schema migrations.",
+  },
+  search: {
+    label: "Search",
+    style: "data",
+    glyph: "square",
+    description: "Elasticsearch requests over HTTP: index documents, then query them by text with relevance ranking. Writes become searchable after a refresh.",
+  },
+  cql: {
+    label: "CQL",
+    style: "data",
+    glyph: "square",
+    description: "Cassandra queries over a pooled connection, routed to the nodes that own each partition. Each query names how many replicas must answer (its consistency level).",
+  },
+  vector: {
+    label: "Vector",
+    style: "data",
+    glyph: "square",
+    description: "Qdrant requests over HTTP: store vectors with payloads, and ask for the points nearest a query vector.",
   },
   s3: {
     label: "S3",
@@ -260,6 +278,40 @@ export const natsEdgeConfig = z.object({
     .meta({ title: "Max retries", description: "Failed messages are redelivered with backoff, then dead-lettered.", group: "advanced" }),
 });
 
+const requestTimeout = () =>
+  z
+    .number()
+    .min(0.1)
+    .max(120)
+    .default(10)
+    .meta({ title: "Request timeout (s)", description: "How long one request may take before the client gives up and raises.", group: "advanced" });
+
+export const searchEdgeConfig = z.object({
+  connections: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(10)
+    .meta({ title: "Connections per process", description: "HTTP connections kept open to each Elasticsearch node (connections_per_node). Total = connections × processes × replicas." }),
+  timeoutSeconds: requestTimeout(),
+});
+
+export const cqlEdgeConfig = z.object({
+  consistency: z
+    .enum(["ONE", "LOCAL_ONE", "QUORUM", "LOCAL_QUORUM", "ALL"])
+    .default("LOCAL_QUORUM")
+    .meta({
+      title: "Consistency level",
+      description: "How many replicas must answer each query. QUORUM for both reads and writes sees the latest write; ONE is faster but may read stale data. With one node, every level is one replica.",
+    }),
+  timeoutSeconds: requestTimeout(),
+});
+
+export const vectorEdgeConfig = z.object({
+  timeoutSeconds: requestTimeout(),
+});
+
 export const EDGE_CONFIG = {
   http: httpEdgeConfig,
   sql: sqlEdgeConfig,
@@ -270,6 +322,9 @@ export const EDGE_CONFIG = {
   mongo: mongoEdgeConfig,
   ws: wsEdgeConfig,
   nats: natsEdgeConfig,
+  search: searchEdgeConfig,
+  cql: cqlEdgeConfig,
+  vector: vectorEdgeConfig,
 } satisfies Record<Protocol, z.ZodObject>;
 
 export interface EdgeConfigMap {
@@ -282,6 +337,9 @@ export interface EdgeConfigMap {
   mongo: z.output<typeof mongoEdgeConfig>;
   ws: z.output<typeof wsEdgeConfig>;
   nats: z.output<typeof natsEdgeConfig>;
+  search: z.output<typeof searchEdgeConfig>;
+  cql: z.output<typeof cqlEdgeConfig>;
+  vector: z.output<typeof vectorEdgeConfig>;
 }
 
 /** Connection types that carry messages through a broker, published by one block and consumed by others. */

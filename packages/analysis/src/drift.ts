@@ -23,7 +23,7 @@ export interface CodeFinding {
 }
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const CODE_PROTOCOLS = new Set(["http", "sql", "redis", "s3", "mongo"]);
+const CODE_PROTOCOLS = new Set(["http", "sql", "redis", "s3", "mongo", "search", "cql", "vector"]);
 const ALWAYS_SERVED = [
   { method: "GET", path: "/healthz" },
   { method: "GET", path: "/readyz" },

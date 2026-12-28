@@ -43,6 +43,9 @@ export function protocolOfAttributes(a: Span["attributes"]): Protocol | undefine
   if (db === "redis") return "redis";
   if (db === "postgresql" || db === "mysql") return "sql";
   if (db === "mongodb") return "mongo";
+  if (db === "elasticsearch") return "search";
+  if (db === "cassandra") return "cql";
+  if (db === "qdrant") return "vector";
   if (a["rpc.service"] === "S3") return "s3";
   if (a["http.request.method"] !== undefined || a["http.method"] !== undefined) return "http";
   return undefined;

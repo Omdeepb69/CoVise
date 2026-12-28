@@ -506,6 +506,58 @@ layout: {}
     expect(file("services/api/gen/deps.py")).not.toContain("import");
   });
 
+  it("connects services to Elasticsearch, Cassandra and Qdrant: typed dependencies, own keyspace, traced calls", () => {
+    const m = parseSystem(`version: 1
+name: drawings
+nodes:
+  api: { type: fastapi-service }
+  worker: { type: worker }
+  search: { type: elasticsearch, config: { heapMb: 768, memoryMb: 1536 } }
+  strokes: { type: cassandra }
+  vectors: { type: qdrant }
+edges:
+  - { from: api, to: search, config: { connections: 25 } }
+  - { from: api, to: strokes, config: { consistency: QUORUM } }
+  - { from: api, to: vectors }
+  - { from: worker, to: strokes }
+layout: {}
+`);
+    if (!m.ok) throw new Error(m.error);
+    const out = generate(m.model, registry);
+    expect(out.ok).toBe(true);
+    const file = (path: string) => out.files.find((f) => f.path === path)!.content;
+    const compose = parseYaml(file("docker-compose.yml"));
+    expect(compose.services.api.environment).toMatchObject({ SEARCH_URL: "http://search:9200", STROKES_HOSTS: "strokes", VECTORS_URL: "http://vectors:6333" });
+    expect(compose.services.api.depends_on).toMatchObject({ search: { condition: "service_healthy" }, strokes: { condition: "service_healthy" }, vectors: { condition: "service_healthy" } });
+    expect(compose.services.search.image).toBe("elasticsearch:9.6.0");
+    expect(compose.services.search.environment.ES_JAVA_OPTS).toBe("-Xms768m -Xmx768m");
+    expect(compose.services.search.environment["cluster.routing.allocation.disk.threshold_enabled"]).toBe("false");
+    expect(compose.services.strokes.environment).toMatchObject({ MAX_HEAP_SIZE: "512M", HEAP_NEWSIZE: "128M" });
+    expect(compose.services.vectors.healthcheck.test.join(" ")).toContain("/dev/tcp/127.0.0.1/6333");
+
+    const deps = file("services/api/gen/deps.py");
+    expect(deps).toContain("SearchElastic = Annotated[AsyncElasticsearch, Depends(lambda: resources.search)]");
+    expect(deps).toContain("StrokesCql = Annotated[CqlSession, Depends(lambda: resources.strokes)]");
+    expect(deps).toContain("VectorsQdrant = Annotated[AsyncQdrantClient, Depends(lambda: resources.vectors)]");
+    const resources = file("services/api/gen/resources.py");
+    expect(resources).toContain("connections_per_node=25");
+    expect(resources).toContain('keyspace="api"');
+    expect(resources).toContain('consistency="QUORUM"');
+    expect(resources).toContain('register_peer(settings.vectors_url, "vectors", system="qdrant")');
+    expect(file("services/worker/gen/resources.py")).toContain('keyspace="worker"');
+    expect(file("services/worker/gen/resources.py")).toContain('consistency="LOCAL_QUORUM"');
+    expect(file("services/api/gen/cql.py")).toContain('"db.system.name": "cassandra"');
+    const reqs = file("services/api/gen/requirements.txt");
+    for (const r of ["elasticsearch[async]>=9.1", "cassandra-driver>=3.29", "qdrant-client>=1.15", "opentelemetry-instrumentation-httpx"]) expect(reqs).toContain(r);
+    const telemetry = file("services/api/gen/telemetry.py");
+    expect(telemetry).toContain("HTTPXClientInstrumentor().instrument(");
+    expect(telemetry).toContain('span.set_attribute("db.system.name", system)');
+
+    const collector = parseYaml(file("infra/otel-collector/config.yaml"));
+    expect(collector.receivers["elasticsearch/search"].endpoint).toBe("http://search:9200");
+    expect(collector.receivers["prometheus/vectors"].config.scrape_configs[0].static_configs[0].targets).toEqual(["vectors:6333"]);
+  });
+
   it("appends a stub handler when a new consume edge is drawn", async () => {
     const m = await fixture();
     await writeFiles(dir, generate(m, registry).files);

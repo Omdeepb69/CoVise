@@ -51,6 +51,9 @@ export function requirements(ctx: PythonContext): string {
   }
   if (has(ctx, "redis")) reqs.push("redis>=5.2,<7");
   if (has(ctx, "mongo")) reqs.push("pymongo>=4.13,<5");
+  if (has(ctx, "search")) reqs.push("elasticsearch[async]>=9.1,<10");
+  if (has(ctx, "cql")) reqs.push("cassandra-driver>=3.29,<4");
+  if (has(ctx, "vector")) reqs.push("qdrant-client>=1.15,<2");
   if (has(ctx, "nats")) reqs.push("nats-py>=2.10,<3");
   if (has(ctx, "amqp")) reqs.push("aio-pika>=9.5,<10");
   // A read model imports aiokafka even before a topic is connected.
@@ -407,6 +410,62 @@ export function resourcesPy(ctx: PythonContext): string {
         checks.push(`        checks["${id}"] = await _check(self.${p}_client.admin.command("ping"))`);
         break;
       }
+      case "search": {
+        imports.add("from elasticsearch import AsyncElasticsearch");
+        const cfg = dep.edges.find((e) => e.protocol === "search")?.config ?? { connections: 10, timeoutSeconds: 10 };
+        prop(p, "AsyncElasticsearch", id);
+        // Its spans come from the client itself. Probes go through the transport, which is not traced.
+        start.push(`        ${p} = AsyncElasticsearch(
+            settings.${p}_url, connections_per_node=${cfg.connections}, request_timeout=${cfg.timeoutSeconds}
+        )
+        await connect_with_retry("${id}", lambda: _ping_search(${p}))
+        self._${p} = ${p}`);
+        stop.push(`        if self._${p} is not None:
+            await self._${p}.close()`);
+        checks.push(`        checks["${id}"] = await _check(_ping_search(self.${p}))`);
+        if (!helpers.some((h) => h.includes("_ping_search"))) {
+          helpers.push(`async def _ping_search(client: "AsyncElasticsearch") -> None:
+    """Cluster health without a trace: the transport sits below the client's own spans."""
+    response = await client.transport.perform_request("GET", "/_cluster/health", headers={"accept": "application/json"})
+    if response.body.get("status") == "red":
+        raise RuntimeError("cluster health is red")`);
+        }
+        break;
+      }
+      case "cql": {
+        fromGen.add("from gen.cql import CqlSession, connect_cql");
+        const cfg = dep.edges.find((e) => e.protocol === "cql")?.config ?? { consistency: "LOCAL_QUORUM", timeoutSeconds: 10 };
+        prop(p, "CqlSession", id);
+        // Each service keeps its tables in its own keyspace, like its own SQL schema.
+        start.push(`        self._${p} = await connect_with_retry(
+            "${id}",
+            lambda: connect_cql(
+                settings.${p}_hosts.split(","),
+                peer="${id}",
+                keyspace="${pyIdent(ctx.node.id)}",
+                consistency="${cfg.consistency}",
+                timeout_s=${cfg.timeoutSeconds},
+            ),
+        )`);
+        stop.push(`        if self._${p} is not None:
+            await self._${p}.close()`);
+        checks.push(`        checks["${id}"] = "ok" if self.${p}.is_up() else "no node is up"`);
+        break;
+      }
+      case "vector": {
+        imports.add("from qdrant_client import AsyncQdrantClient");
+        fromGen.add("from gen.telemetry import register_peer");
+        const cfg = dep.edges.find((e) => e.protocol === "vector")?.config ?? { timeoutSeconds: 10 };
+        prop(p, "AsyncQdrantClient", id);
+        start.push(`        ${p} = AsyncQdrantClient(url=settings.${p}_url, timeout=${Math.max(1, Math.round(cfg.timeoutSeconds))}, check_compatibility=False)
+        register_peer(settings.${p}_url, "${id}", system="qdrant")
+        await connect_with_retry("${id}", ${p}.get_collections)
+        self._${p} = ${p}`);
+        stop.push(`        if self._${p} is not None:
+            await self._${p}.close()`);
+        checks.push(`        checks["${id}"] = await _check(self.${p}.get_collections())`);
+        break;
+      }
       case "redis": {
         imports.add("from redis.asyncio import Redis");
         const prefix = dep.edges[0]?.protocol === "redis" ? dep.edges[0].config.keyPrefix : "";
@@ -598,6 +657,143 @@ async def _check(probe: Any) -> str:
     return "ok"
 
 ${helpers.join("\n\n\n")}${helpers.length ? "\n\n\n" : ""}resources = Resources()
+`;
+}
+
+export function cqlPy(): string {
+  return `${doc(`Cassandra through the DataStax driver, awaited from asyncio.
+
+The driver does its I/O on its own thread. execute() hands the query over and awaits the
+result without blocking the event loop, fetching every page. Each query is a client span
+named after its first word (SELECT, INSERT...), so it shows on the diagram's connection.`)}
+import asyncio
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from cassandra import ConsistencyLevel
+from cassandra.cluster import EXEC_PROFILE_DEFAULT, Cluster, ExecutionProfile, ResponseFuture, Session
+from cassandra.io.asyncioreactor import AsyncioConnection
+from cassandra.policies import DCAwareRoundRobinPolicy, LoadBalancingPolicy, TokenAwarePolicy
+from cassandra.query import PreparedStatement, Statement, dict_factory
+
+from gen.telemetry import client_span
+
+Query = str | Statement | PreparedStatement
+Params = Sequence[Any] | Mapping[str, Any] | None
+
+
+class CqlSession:
+    """One service's keyspace. Rows come back as dicts."""
+
+    def __init__(self, cluster: Cluster, session: Session, peer: str, keyspace: str) -> None:
+        self._cluster = cluster
+        self._session = session
+        self._peer = peer
+        self.keyspace = keyspace
+
+    @property
+    def driver(self) -> Session:
+        """The driver's own session, for what this wrapper does not cover (batches, paging state)."""
+        return self._session
+
+    async def execute(
+        self, query: Query, params: Params = None, *, consistency: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Run one query and return all its rows.
+
+        consistency (ONE, QUORUM...) overrides the level set on the diagram's connection.
+        """
+        operation = _operation(query)
+        attributes = {"db.system.name": "cassandra", "db.namespace": self.keyspace, "db.operation.name": operation}
+        with client_span(operation, self._peer, attributes):
+            profile = consistency if consistency is not None else EXEC_PROFILE_DEFAULT
+            return await _rows(self._session.execute_async(query, params, execution_profile=profile))
+
+    async def prepare(self, query: str) -> PreparedStatement:
+        """Parse a query once on the server; executing the result skips parsing every time."""
+        return await asyncio.to_thread(self._session.prepare, query)
+
+    def is_up(self) -> bool:
+        return any(host.is_up for host in self._cluster.metadata.all_hosts())
+
+    async def close(self) -> None:
+        await asyncio.to_thread(self._cluster.shutdown)
+
+
+async def connect_cql(hosts: list[str], *, peer: str, keyspace: str, consistency: str, timeout_s: float) -> CqlSession:
+    """Connect, create the keyspace if needed (replication 1: one node), and use it."""
+    # One profile per consistency level, so a query can ask for another level by name. They share
+    # one routing policy: send each query to a node that owns its partition, in the local datacenter.
+    routing = TokenAwarePolicy(DCAwareRoundRobinPolicy())
+    profiles: dict[object, ExecutionProfile] = {
+        level: _profile(level, timeout_s, routing) for level in ("ONE", "LOCAL_ONE", "QUORUM", "LOCAL_QUORUM", "ALL")
+    }
+    profiles[EXEC_PROFILE_DEFAULT] = _profile(consistency, timeout_s, routing)
+    cluster = Cluster(
+        hosts,
+        connection_class=AsyncioConnection,
+        execution_profiles=profiles,
+        protocol_version=5,
+        connect_timeout=5,
+    )
+    try:
+        session = await asyncio.to_thread(cluster.connect)
+        await asyncio.to_thread(
+            session.execute,
+            f"CREATE KEYSPACE IF NOT EXISTS {keyspace} "
+            "WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}",
+        )
+        session.set_keyspace(keyspace)
+    except BaseException:
+        await asyncio.to_thread(cluster.shutdown)
+        raise
+    return CqlSession(cluster, session, peer, keyspace)
+
+
+def _profile(consistency: str, timeout_s: float, routing: LoadBalancingPolicy) -> ExecutionProfile:
+    return ExecutionProfile(
+        load_balancing_policy=routing,
+        consistency_level=getattr(ConsistencyLevel, consistency),
+        request_timeout=timeout_s,
+        row_factory=dict_factory,
+    )
+
+
+def _operation(query: Query) -> str:
+    text = query if isinstance(query, str) else getattr(query, "query_string", "")
+    return text.split(None, 1)[0].upper() if text.strip() else "CQL"
+
+
+async def _rows(future: ResponseFuture) -> list[dict[str, Any]]:
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[list[dict[str, Any]]] = loop.create_future()
+    rows: list[dict[str, Any]] = []
+
+    def settle(error: BaseException | None) -> None:
+        if done.done():
+            return
+        if error is None:
+            done.set_result(rows)
+        else:
+            done.set_exception(error)
+
+    def on_page(page: list[dict[str, Any]] | None) -> None:
+        # Called on the driver's thread, once per page. Statements without rows (INSERT, CREATE) pass None.
+        try:
+            rows.extend(page or ())
+            if future.has_more_pages:
+                future.start_fetching_next_page()
+                return
+        except Exception as exc:
+            loop.call_soon_threadsafe(settle, exc)
+            return
+        loop.call_soon_threadsafe(settle, None)
+
+    def on_error(error: BaseException) -> None:
+        loop.call_soon_threadsafe(settle, error)
+
+    future.add_callbacks(on_page, on_error)
+    return await done
 `;
 }
 

@@ -104,6 +104,11 @@ const KEPT_METRICS = new Set([
   "mysql.buffer_pool.operations",
   "mongodb.connection.count",
   "mongodb.cache.operations",
+  "elasticsearch.cluster.health",
+  "jvm.memory.heap.used",
+  "jvm.memory.heap.max",
+  "collection_points",
+  "memory_resident_bytes",
   "postgresql.replication.data_delay",
   "redis.memory.used",
   "redis.clients.connected",
@@ -603,6 +608,55 @@ export class LiveStore {
           value: `${(ratio * 100).toFixed(1)}%`,
           level: ratio < 0.9 ? "warn" : "ok",
           hint: `WiredTiger cache reads served from memory in the last 30s (${misses} of ${hits + misses} read from disk).`,
+        });
+      }
+    }
+    if (n?.type === "elasticsearch") {
+      // One series per status; the current one reads 1.
+      const status = this.valuesAt(node, "elasticsearch.cluster.health", at).find((v) => v.value === 1)?.attributes.status;
+      if (status) {
+        gauges.push({
+          label: "Cluster health",
+          value: status,
+          level: status === "red" ? "error" : "ok",
+          hint:
+            status === "yellow"
+              ? "Yellow: every shard has its primary, but replicas have no second node to go to. Expected with one node."
+              : status === "red"
+                ? "Red: some primary shards are not placed, so part of the data cannot be searched or written."
+                : "Green: every shard and replica is placed.",
+        });
+      }
+      const used = this.sumAt(node, "jvm.memory.heap.used", at);
+      const max = this.sumAt(node, "jvm.memory.heap.max", at);
+      if (used !== undefined && max) {
+        const share = used / max;
+        gauges.push({
+          label: "Heap",
+          value: `${Math.round(used / 1024 / 1024)} / ${Math.round(max / 1024 / 1024)} MB`,
+          level: share >= 0.9 ? "warn" : "ok",
+          hint: "JVM heap in use. It saws up and down as garbage is collected; staying near the top means it needs more heap or fewer large queries.",
+        });
+      }
+    }
+    if (n?.type === "qdrant") {
+      const points = this.valuesAt(node, "collection_points", at);
+      if (points.length) {
+        gauges.push({
+          label: "Points",
+          value: points.reduce((sum, v) => sum + v.value, 0).toLocaleString("en-US"),
+          hint: `Vectors stored, in ${points.length} collection${points.length === 1 ? "" : "s"}.`,
+        });
+      }
+      const resident = this.sumAt(node, "memory_resident_bytes", at);
+      const max = Number(n.config.memoryMb ?? 0);
+      if (resident !== undefined) {
+        const mb = resident / 1024 / 1024;
+        gauges.push({
+          label: "Memory",
+          value: max ? `${Math.round(mb)} / ${max} MB` : `${Math.round(mb)} MB`,
+          level: max && mb / max >= 0.85 ? "warn" : "ok",
+          hint: "Resident memory: vectors and their HNSW index live here unless stored on disk. Past the limit, the container is killed.",
         });
       }
     }

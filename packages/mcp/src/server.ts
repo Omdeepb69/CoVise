@@ -175,7 +175,7 @@ export function createServer(options: ServerOptions): { server: McpServer; close
       inputSchema: {
         from: z.string(),
         to: z.string(),
-        protocol: z.string().optional().describe("http, sql, redis, amqp, kafka, nats, s3, mongo or ws when several fit"),
+        protocol: z.string().optional().describe("http, sql, redis, amqp, kafka, nats, s3, mongo, ws, search, cql or vector when several fit"),
         config: z.record(z.string(), scalar).optional().describe("Connection options, see list_blocks connection_options"),
       },
     },
