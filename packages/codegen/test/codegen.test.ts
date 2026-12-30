@@ -634,6 +634,30 @@ layout: {}
     expect(env.JWT_SECRET).toBeUndefined();
   });
 
+  it("writes the exported names one a line once they no longer fit on a line", () => {
+    const deps = (services: string[]) => {
+      const parsed = parseSystem(`version: 1
+name: shop
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { auth: jwt-secret } }
+${services.map((s) => `  ${s}: { type: fastapi-service }`).join("\n")}
+edges:
+  - { from: gateway, to: api }
+${services.map((s) => `  - { from: api, to: ${s} }`).join("\n")}
+layout: {}
+`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const text = fileOf(generate(parsed.model, registry), "services/api/gen/deps.py")!;
+      const names = /__all__ = \[([^\]]*)\]/.exec(text)![1]!;
+      return { lines: names.trim().split("\n").length, count: names.match(/"\w+"/g)!.length, widest: Math.max(...text.split("\n").map((l) => l.length)) };
+    };
+    expect(deps(["billing"])).toMatchObject({ lines: 1, count: 5 });
+    const long = deps(["customer-notifications", "warehouse-inventory", "delivery-tracking"]);
+    expect(long).toMatchObject({ lines: 7, count: 7 });
+    expect(long.widest).toBeLessThanOrEqual(120);
+  });
+
   it("passes the caller's token to internal services that check tokens, never to a third party", () => {
     const resources = fileOf(model("auth: jwt-secret"), "services/api/gen/resources.py")!;
     expect(resources).toMatch(/base_url=settings\.billing_base_url,[\s\S]*?event_hooks=\{"request": \[_propagate_request_id, _forward_authorization\]\}/);

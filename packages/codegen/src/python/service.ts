@@ -258,7 +258,11 @@ ${dep.pascal}Session = Annotated[AsyncSession, Depends(_${dep.ident}_session)]
 There are none yet: connect ${ctx.node.id} to a database, cache, storage or service on the diagram.`)}
 `;
   }
-  const authLines = auth ? `\n__all__ = [${[...authNames, ...exportedNames(body)].map((n) => `"${n}"`).join(", ")}]\n` : "";
+  const exported = [...authNames, ...exportedNames(body)].map((n) => `"${n}"`);
+  const oneLine = `__all__ = [${exported.join(", ")}]`;
+  // ruff's line limit is 120: past it, one name a line, as ruff format would write it.
+  const allLine = oneLine.length <= 120 ? oneLine : `__all__ = [\n${exported.map((n) => `    ${n},\n`).join("")}]`;
+  const authLines = auth ? `\n${allLine}\n` : "";
   const importLines = body.length
     ? pyImports([...imports, ...(auth ? [`from gen.auth import ${authNames.join(", ")}`] : []), "from gen.resources import resources"])
     : pyImports([`from gen.auth import ${authNames.join(", ")}`]);
